@@ -1,0 +1,29 @@
+# Converted from btrbk.conf
+# snapshot_preserve_min (2d) and target_preserve_min (7d) have no
+# equivalent in the current configuration format.
+retain_snaps: 14d
+retain_snaps_min: 2d
+retain_target: 31d 4w 2m
+retain_target_min: 7d
+
+targets:
+  - name: xeon
+    remote: true
+    username: root
+    host: xeon.lan
+    path: /mnt/archiv/marcel-laptop
+    Key: /var/home/marcel/.ssh/id_rsa
+    Buffersize: 524288
+
+volumes:
+  - subvol_path: /media/SSD/home
+    snapshot_dir: /media/SSD/.snapshots
+    target_name: xeon
+    compress_stream: true
+    cache_size_diff: true
+  - subvol_path: /media/SSD/var
+    snapshot_dir: /media/SSD/.snapshots
+    target_name: xeon
+    retain_target: 1d 1w
+    compress_stream: true
+    cache_size_diff: true
