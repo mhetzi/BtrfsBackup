@@ -48,13 +48,13 @@ fi
 if [[ "${1:-}" == "--install-service" ]]; then
 	printf 'Installing systemd service...\n'
 	if [ "$(id -u)" -eq 0 ]; then
-		install -m 0644 "$repo_dir/systemd/btrfsBackup.service" /etc/systemd/system/btrfsbackup.service
-		install -m 0644 "$repo_dir/systemd/btrfsBackup.timer" /etc/systemd/system/btrfsbackup.timer
+		install -m 0644 "$repo_dir/systemd/btrfsbackup.service" /etc/systemd/system/btrfsbackup.service
+		install -m 0644 "$repo_dir/systemd/btrfsbackup.timer" /etc/systemd/system/btrfsbackup.timer
 		systemctl daemon-reload
 		systemctl enable --now btrfsbackup.timer
 	else
-		sudo install -m 0644 "$repo_dir/systemd/btrfsBackup.service" /etc/systemd/system/btrfsbackup.service
-		sudo install -m 0644 "$repo_dir/systemd/btrfsBackup.timer" /etc/systemd/system/btrfsbackup.timer
+		sudo install -m 0644 "$repo_dir/systemd/btrfsbackup.service" /etc/systemd/system/btrfsbackup.service
+		sudo install -m 0644 "$repo_dir/systemd/btrfsbackup.timer" /etc/systemd/system/btrfsbackup.timer
 		sudo systemctl daemon-reload
 		sudo systemctl enable --now btrfsbackup.timer
 	fi
