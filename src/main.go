@@ -73,7 +73,7 @@ Options:
   --all, --both    Create snapshots, back them up, and clean old snapshots
   --skip-locked    Skip locked snapshots when --all or --clean is used [only local targets]
   --receive        Receive a snapshot stream
-  --benchmark      Benchmark SSH transfer block sizes (256 MiB each)
+  --benchmark      Benchmark SSH block sizes (up to 2 GiB per size)
   --target name    Select the target for backup or benchmark
   --restrict path  Restrict the receive destination path
   --generate-authorized-key
