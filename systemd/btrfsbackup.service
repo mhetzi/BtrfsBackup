@@ -10,5 +10,5 @@ Group=btrfsbackup
 RuntimeDirectory=btrfsBackup
 RuntimeDirectoryMode=0750
 UMask=0007
-ExecStart=/usr/local/bin/btrfsBackup --all --config /etc/btrfsbackup/config.yaml
+ExecStart=/usr/local/bin/btrfsBackup --all --config /etc/btrfsBackup/config.yaml
 TimeoutStartSec=infinity
