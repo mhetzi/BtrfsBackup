@@ -104,6 +104,35 @@ volumes:
 	}
 }
 
+func TestLoadReceiverConfig(t *testing.T) {
+	dir := t.TempDir()
+	filename := filepath.Join(dir, "config.yaml")
+	data := []byte(`progress_report_sock: "/tmp/btrbk_progress.sock"
+
+receiver:
+  exclusive_targets: true
+  lock_path: /tmp`)
+
+	if err := os.WriteFile(filename, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadConfig(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if config.Receiver == nil {
+		t.Fatal("Receiver config is nil")
+	}
+	if !config.Receiver.ExclusiveTargets {
+		t.Fatal("Receiver.ExclusiveTargets is false, want true")
+	}
+	if config.Receiver.LockPath == nil || *config.Receiver.LockPath != "/tmp" {
+		t.Fatalf("Receiver.LockPath = %v, want /tmp", config.Receiver.LockPath)
+	}
+}
+
 func containsYAMLKey(data []byte, key string) bool {
 	for _, line := range splitLines(data) {
 		if strings.Contains(line, key) {

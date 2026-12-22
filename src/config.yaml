@@ -1,29 +1,66 @@
-# Converted from btrbk.conf
-# snapshot_preserve_min (2d) and target_preserve_min (7d) have no
-# equivalent in the current configuration format.
+progress_report_sock: ""
 retain_snaps: 14d
 retain_snaps_min: 2d
-retain_target: 31d 4w 2m
+retain_target: 31d 4w 2m 14d
 retain_target_min: 7d
-
+compress_stream: false
+cache_size_diff: false
 targets:
-  - name: xeon
-    remote: true
-    username: root
-    host: xeon.lan
-    path: /mnt/archiv/marcel-laptop
-    Key: /var/home/marcel/.ssh/id_rsa
-    Buffersize: 524288
-
+    - path: /mnt/archiv/marcel-laptop
+      type: ssh
+      name: xeon
+      username: root
+      host: xeon.lan
+      port: 0
+      key: ""
+      buffer_size: 0
+      retain_target: ""
+      retain_target_min: ""
+    - path: /media/Data/TestTarget
+      type: local
+      name: Local
+      username: ""
+      host: ""
+      port: 0
+      key: ""
+      buffer_size: 0
+      retain_target: ""
+      retain_target_min: ""
 volumes:
-  - subvol_path: /media/SSD/home
-    snapshot_dir: /media/SSD/.snapshots
-    target_name: xeon
-    compress_stream: true
-    cache_size_diff: true
-  - subvol_path: /media/SSD/var
-    snapshot_dir: /media/SSD/.snapshots
-    target_name: xeon
-    retain_target: 1d 1w
-    compress_stream: true
-    cache_size_diff: true
+    - subvol_path: /media/SSD/Test
+      snapshot_dir: /media/SSD/.snapshots
+      target_names:
+        - xeon
+        - local
+      compress_stream: true
+      cache_size_diff: true
+      retain_snaps: 2d 4h
+      retain_snaps_min: 2d
+      retain_target: 31d 4w 2m 14d
+      retain_target_min: 7d
+      last_transfered_snap:
+        xeon: /media/SSD/.snapshots/Test.2026-12-21T13:06:23+010000
+    - subvol_path: /media/SSD/home
+      snapshot_dir: /media/SSD/.snapshots
+      target_names:
+        - xeon
+      compress_stream: true
+      cache_size_diff: true
+      retain_snaps: 14d 4h
+      retain_snaps_min: 2d
+      retain_target: 31d 4w 2m 14d
+      retain_target_min: 7d
+      last_transfered_snap:
+        xeon: /media/SSD/.snapshots/home.2026-09-06T22:47:42+020000
+    - subvol_path: /media/SSD/var
+      snapshot_dir: /media/SSD/.snapshots
+      target_names:
+        - xeon
+      compress_stream: true
+      cache_size_diff: true
+      retain_snaps: 14d
+      retain_snaps_min: 2d
+      retain_target: 1d 1w
+      retain_target_min: 7d
+      last_transfered_snap:
+        xeon: /media/SSD/.snapshots/var.2026-09-12T00:33:43+020000

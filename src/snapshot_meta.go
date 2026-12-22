@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -140,7 +139,7 @@ func getSubvolumeInfos(targetPath string) (infos []*SubvolumeInfo, err error) {
 		if err != nil {
 			exitErr, ok := err.(*exec.ExitError)
 			if ok {
-				fmt.Fprintf(os.Stderr, "subvolume show: %s\n", string(exitErr.Stderr))
+				fmt.Fprintf(stderr, "subvolume show: %s\n", string(exitErr.Stderr))
 				return nil, err
 			}
 			return nil, err
