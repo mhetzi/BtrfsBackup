@@ -1,6 +1,8 @@
 package btrfs
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,4 +37,22 @@ func TestFindMountInfoFromReader(t *testing.T) {
 		t.Fatal(err)
 	}
 
+}
+
+func TestTargetLockPathForIdentity(t *testing.T) {
+	uuidPath := targetLockPathForIdentity("filesystem-uuid", "/mnt/backup")
+	if want := filepath.Join(os.TempDir(), "btrfs-backup-filesystem-uuid.lock"); uuidPath != want {
+		t.Fatalf("UUID lock path = %q, want %q", uuidPath, want)
+	}
+
+	fallback := targetLockPathForIdentity("", "/mnt/backup")
+	if fallback != targetLockPathForIdentity("", "/mnt/backup") {
+		t.Fatal("mountpoint fallback lock path is not stable")
+	}
+	if fallback == targetLockPathForIdentity("", "/mnt/other") {
+		t.Fatal("different mountpoints share a fallback lock path")
+	}
+	if !strings.HasPrefix(filepath.Base(fallback), "btrfs-backup-mount-") || !strings.HasSuffix(fallback, ".lock") {
+		t.Fatalf("fallback lock path has no identity: %q", fallback)
+	}
 }

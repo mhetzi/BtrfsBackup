@@ -8,6 +8,7 @@ import (
 	"io"
 	"mhetzi/btrfsBackup/anzeiger"
 	"mhetzi/btrfsBackup/btrfs"
+	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/sysd"
 	"os"
@@ -28,6 +29,7 @@ const (
 	ModeBenchmark Mode = "benchmark"
 	ModeTuiTest   Mode = "tui-test"
 	ModeAuthKey   Mode = "auth-key"
+	ModeMonitor   Mode = "monitor"
 )
 
 type TuiMode uint8
@@ -60,6 +62,7 @@ const cliUsage = `Usage:
   btrfsBackup --snapshot --label name [--config file]
   btrfsBackup --benchmark --target name [--config file]
   btrfsBackup --receive [--host-spawn] [--restrict path]
+  btrfsBackup --monitor [--config file]
   btrfsBackup --generate-authorized-key --restrict path --public-key file
   btrfsBackup --tui-test
 
@@ -73,6 +76,7 @@ Options:
   --all, --both    Create snapshots, back them up, and clean old snapshots
   --skip-locked    Skip locked snapshots when --all or --clean is used [only local targets]
   --receive        Receive a snapshot stream
+  --monitor        Show progress from a configured background backup
   --benchmark      Benchmark SSH block sizes (up to 2 GiB per size)
   --target name    Select the target for backup or benchmark
   --restrict path  Restrict the receive destination path
@@ -95,6 +99,19 @@ var stderr io.Writer = os.Stderr
 var tuiAppState *anzeiger.TuiAppState = nil
 var unixState *anzeiger.UnixServer = nil
 var end_report *report.Report = nil
+
+func updateSnapshotName(name string) bool {
+	updated := false
+	if tuiAppState != nil {
+		tuiAppState.TuiSetSnapshotName(name)
+		updated = true
+	}
+	if unixState != nil {
+		unixState.TuiSetSnapshotName(name)
+		updated = true
+	}
+	return updated
+}
 
 func main() {
 	os.Exit(runMain())
@@ -122,6 +139,18 @@ func runMain() int {
 		fmt.Fprintln(os.Stdout, line)
 		return 0
 	}
+	if options.Mode == ModeMonitor {
+		config, err := config.LoadConfig(options.ConfigFile, stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "Loading Config %s failed: %v\n", options.ConfigFile, err)
+			return 1
+		}
+		if err := anzeiger.RunMonitor(config.ProgressReportSock); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
 
 	Btrfs_send_progress_callbacks = append(Btrfs_send_progress_callbacks, printSendProgress)
 
@@ -132,7 +161,7 @@ func runMain() int {
 		defer LogindInhibitor.Close()
 	}
 
-	config, err := LoadConfig(options.ConfigFile)
+	config, err := config.LoadConfig(options.ConfigFile, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "Loading Config %s failed! Err: %v", options.ConfigFile, err)
 	}
@@ -140,6 +169,9 @@ func runMain() int {
 	if options.Mode != ModeReceive && options.Mode != ModeBenchmark {
 		end_report = report.NewReport()
 		defer end_report.PrintReport(stdout)
+		if config != nil && config.SaveReportPath != "" {
+			defer end_report.ExportReport(config.SaveReportPath)
+		}
 	}
 
 	if options.Mode != ModeReceive && options.runTUI == TuiSame {
@@ -149,12 +181,12 @@ func runMain() int {
 		}
 	} else if options.Mode != ModeReceive && config != nil && config.ProgressReportSock != "" {
 		options.runTUI = TuiRemote
-		us, err := anzeiger.NewUnixServer("", &stdout, &stderr, &Btrfs_send_progress_callbacks)
+		us, err := anzeiger.NewUnixServer(config.ProgressReportSock, &stdout, &stderr, &Btrfs_send_progress_callbacks)
 		if err != nil {
-			fmt.Fprintf(stderr, "Creating UnixSocketServer failed! Err: %v", err)
-		} else {
-			unixState = us
+			fmt.Fprintf(stderr, "Creating UnixSocketServer failed! Err: %v\n", err)
+			return 1
 		}
+		unixState = us
 	}
 
 	btrfs_context, btrfs_cancel := context.WithCancel(context.Background())
@@ -189,12 +221,12 @@ exit_loop:
 		tuiAppState.Stop()
 	}
 	if unixState != nil {
-		unixState.Stop()
+		unixState.Stop(exitCode)
 	}
 	return exitCode
 }
 
-func runMode(options CLIOptions, config *Config, ctx context.Context, finished chan<- int) {
+func runMode(options CLIOptions, config *config.Config, ctx context.Context, finished chan<- int) {
 
 	switch options.Mode {
 	case ModeCounting:
@@ -298,6 +330,9 @@ func parseCLIArgs(args []string) (CLIOptions, error) {
 		case "--benchmark":
 			options.Mode = ModeBenchmark
 			continue
+		case "--monitor":
+			options.Mode = ModeMonitor
+			continue
 		case "--generate-authorized-key":
 			options.Mode = ModeAuthKey
 			continue
@@ -375,6 +410,12 @@ func parseCLIArgs(args []string) (CLIOptions, error) {
 		}
 		return options, nil
 	}
+	if options.Mode == ModeMonitor {
+		if len(options.SendArgs) != 0 {
+			return CLIOptions{Help: true}, errors.New("--monitor does not accept positional arguments")
+		}
+		return options, nil
+	}
 	if options.Mode == ModeBenchmark && options.TargetName == "" {
 		return CLIOptions{Help: true}, errors.New("--benchmark requires --target name")
 	}
@@ -393,13 +434,13 @@ func parseCLIArgs(args []string) (CLIOptions, error) {
 	return options, nil
 }
 
-func runTransferBenchmark(options CLIOptions, config *Config, ctx context.Context) (resultErr error) {
-	if config == nil {
+func runTransferBenchmark(options CLIOptions, c *config.Config, ctx context.Context) (resultErr error) {
+	if c == nil {
 		return fmt.Errorf("benchmark requires a loaded configuration")
 	}
-	var target btrfs.TargetConfig
+	var target config.TargetConfig
 	found := false
-	for _, configuredTarget := range config.Targets {
+	for _, configuredTarget := range c.Targets {
 		if configuredTarget.Name == options.TargetName {
 			target = configuredTarget
 			found = true
@@ -409,13 +450,13 @@ func runTransferBenchmark(options CLIOptions, config *Config, ctx context.Contex
 	if !found {
 		return fmt.Errorf("benchmark target %q is not configured", options.TargetName)
 	}
-	if target.Type != btrfs.TARGET_SSH {
+	if target.Type != config.TARGET_SSH {
 		return fmt.Errorf("benchmark target %q must use SSH", target.Name)
 	}
 
 	backend, err := btrfs.NewTransferBackend(
 		target,
-		btrfs.VolumeConfig{},
+		config.VolumeConfig{},
 		stdout,
 		stderr,
 		ctx,
@@ -443,7 +484,7 @@ func runTransferBenchmark(options CLIOptions, config *Config, ctx context.Contex
 		return fmt.Errorf("target %q does not support transfer benchmarking", target.Name)
 	}
 
-	const benchmarkSize = btrfs.MaxBenchmarkTransferSize
+	const benchmarkSize = config.MaxBenchmarkTransferSize
 	const maxBlockSize = 8 << 20
 	payload := make([]byte, maxBlockSize)
 	if _, err := cryptorand.Read(payload); err != nil {
@@ -495,16 +536,14 @@ func runTransferBenchmark(options CLIOptions, config *Config, ctx context.Contex
 	return nil
 }
 
-func runSnapshotMode(options CLIOptions, config *Config, ctx context.Context) error {
+func runSnapshotMode(options CLIOptions, config *config.Config, ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	for idx, volume := range config.Volumes {
 		switch options.Mode {
 		case ModeSnapshot:
-			if tuiAppState != nil {
-				tuiAppState.TuiSetSnapshotName(fmt.Sprintf("Create Snapshot for :%s", volume.SubvolPath))
-			}
+			updateSnapshotName(fmt.Sprintf("Create Snapshot for :%s", volume.SubvolPath))
 			_, snapshot, err := createSnapshot(volume, options.SnapshotLabel)
 			if err != nil {
 				return err
@@ -512,10 +551,11 @@ func runSnapshotMode(options CLIOptions, config *Config, ctx context.Context) er
 			if end_report != nil {
 				end_report.Created[volume.SubvolPath] = append(end_report.Created[volume.SubvolPath], snapshot)
 			}
+			if !options.ForceCache && !volume.CacheSizeDiff {
+				fmt.Fprintf(stderr, "--force-cache specified but volume has cache_size_diff disabled!")
+			}
 			if volume.CacheSizeDiff {
-				if tuiAppState != nil {
-					tuiAppState.TuiSetSnapshotName(fmt.Sprintf("Generating Size Diff for :%s", volume.SubvolPath))
-				}
+				updateSnapshotName(fmt.Sprintf("Generating Size Diff for :%s", volume.SubvolPath))
 				if err := cacheSnapshotSizeDiff(volume, snapshot, options.HostSpawn, options.ForceCache, ctx); err != nil {
 					return err
 				}
@@ -532,6 +572,7 @@ func runSnapshotMode(options CLIOptions, config *Config, ctx context.Context) er
 				return err
 			}
 		case ModeAll:
+			updateSnapshotName(fmt.Sprintf("Create Snapshot for :%s", volume.SubvolPath))
 			_, snapshot, err := createSnapshot(volume, options.SnapshotLabel)
 			if err != nil {
 				fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
@@ -541,6 +582,7 @@ func runSnapshotMode(options CLIOptions, config *Config, ctx context.Context) er
 				end_report.Created[volume.SubvolPath] = append(end_report.Created[volume.SubvolPath], snapshot)
 			}
 			if volume.CacheSizeDiff {
+				updateSnapshotName(fmt.Sprintf("Generating Size Diff for :%s", volume.SubvolPath))
 				if err := cacheSnapshotSizeDiff(volume, snapshot, options.HostSpawn, options.ForceCache, ctx); err != nil {
 					fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
 					return err
@@ -568,7 +610,7 @@ func runSnapshotMode(options CLIOptions, config *Config, ctx context.Context) er
 	return nil
 }
 
-func cleanVolumeTargets(config *Config, volume Volume, options CLIOptions, ctx context.Context) error {
+func cleanVolumeTargets(config *config.Config, volume config.Volume, options CLIOptions, ctx context.Context) error {
 	if volume.RetainTarget == "" {
 		return nil
 	}
@@ -582,7 +624,7 @@ func cleanVolumeTargets(config *Config, volume Volume, options CLIOptions, ctx c
 			continue
 		}
 		found = true
-		sender, err := NewSnapshotSender(volume, nil, target, config.exclusiveTargets(), ctx, options.SkipLocked)
+		sender, err := NewSnapshotSender(volume, nil, target, config.ExclusiveTargets(), ctx, options.SkipLocked)
 		if err != nil {
 			return fmt.Errorf("create cleaner for target %q: %w", target.Name, err)
 		}
@@ -617,14 +659,14 @@ func cleanVolumeTargets(config *Config, volume Volume, options CLIOptions, ctx c
 	return nil
 }
 
-func backupSnapshot(config *Config, volume *Volume, options CLIOptions, ctx context.Context) error {
+func backupSnapshot(config *config.Config, volume *config.Volume, options CLIOptions, ctx context.Context) error {
 	defer func() {
 		err := config.SaveConfig()
 		if err != nil {
 			fmt.Fprintf(stderr, "backupSnapshot: %v\n", err)
 		}
 	}()
-	fmt.Fprintf(stdout, "backupSnapshot(%s)\n", volume.SnapshotDir)
+	fmt.Fprintf(stdout, "backupSnapshot(%s): %v\n", volume.SnapshotDir, volume.TargetNames)
 	snapshots, err := volumeSnapshots(*volume)
 	if err != nil {
 		return err
@@ -637,11 +679,13 @@ func backupSnapshot(config *Config, volume *Volume, options CLIOptions, ctx cont
 
 	targetNames := volume.TargetNames
 	if options.TargetName != "" {
+		fmt.Fprintf(stdout, "backupSnapshot: using cmdline target %q\n", options.TargetName)
 		targetNames = []string{options.TargetName}
 	}
 	for _, target := range config.Targets {
+		fmt.Fprintf(stdout, "backupSnapshot(%s, %s) \n", volume.SnapshotDir, target.Name)
 		if slices.Contains(targetNames, target.Name) {
-			sender, err := NewSnapshotSender(*volume, snapshots, target, config.exclusiveTargets(), ctx, options.SkipLocked)
+			sender, err := NewSnapshotSender(*volume, snapshots, target, config.ExclusiveTargets(), ctx, options.SkipLocked)
 			if err != nil {
 				return fmt.Errorf("create transfer backend for target %q: %w", target.Name, err)
 			}
@@ -667,38 +711,39 @@ func backupSnapshot(config *Config, volume *Volume, options CLIOptions, ctx cont
 				//	continue
 				//}
 				//skipTo = ""
-				exists, err := sender.TargetSnapshotExists(filepath.Base(snapshot.path), &cachedSnapshotList)
+				exists, err := sender.TargetSnapshotExists(filepath.Base(snapshot.Path), &cachedSnapshotList)
 				if err != nil {
 					return fmt.Errorf("check snapshots on target %q: %w", target.Name, err)
 				}
 				if exists {
-					fmt.Fprintf(stdout, "Target %s:%s allready has snapshot %s\n", target.Host, target.Path, snapshot.path)
-					volume.LastPushedSnapshot[target.Name] = snapshot.path
+					fmt.Fprintf(stdout, "Target %s:%s allready has snapshot %s\n", target.Host, target.Path, snapshot.Path)
+					volume.LastPushedSnapshot[target.Name] = snapshot.Path
 					//fmt.Fprintf(stdout, "Updated volume info: %v\n", config)
 					continue
 				}
 				fmt.Fprintf(stdout, "Target has %v\n", cachedSnapshotList)
-				fmt.Fprintf(stdout, "Sending snapshot %s [created at %v]...\n", snapshot.path, snapshot.created)
+				fmt.Fprintf(stdout, "Sending snapshot %s [created at %v]...\n", snapshot.Path, snapshot.Created)
 				if err := sender.SendSnapshot(idx); err != nil {
 					if isExistingReceiveSnapshot(err) {
-						fmt.Fprintf(stderr, "Target %s:%s allready has snapshot %s\n", target.Host, target.Path, snapshot.path)
+						fmt.Fprintf(stderr, "Target %s:%s allready has snapshot %s\n", target.Host, target.Path, snapshot.Path)
 						continue
 					} else if errors.Is(err, &btrfs.TryLockError{}) {
-						fmt.Fprintf(stderr, "Target %s:%s is locked by another process; skipping target %s\n", target.Host, target.Path, snapshot.path)
+						fmt.Fprintf(stderr, "Target %s:%s is locked by another process; skipping target %s\n", target.Host, target.Path, snapshot.Path)
 						break
 					}
-					fmt.Fprintf(stderr, "ERROR (%v): Target %s:%s allready has snapshot %s\n", err, target.Host, target.Path, snapshot.path)
+					fmt.Fprintf(stderr, "ERROR (%v): Target %s:%s allready has snapshot %s\n", err, target.Host, target.Path, snapshot.Path)
 					return err
 				} else {
-					volume.LastPushedSnapshot[target.Name] = snapshot.path
+					volume.LastPushedSnapshot[target.Name] = snapshot.Path
 					if end_report != nil {
-						end_report.Transmitted[target.Name] = append(end_report.Transmitted[target.Name], snapshot.path)
+						end_report.Transmitted[target.Name] = append(end_report.Transmitted[target.Name], snapshot.Path)
 					}
 				}
 				cachedSnapshotList = nil
 			}
-			return nil
+		} else {
+			fmt.Fprintf(stderr, "backupSnapshot: Target %v not found!\n", target.Name)
 		}
 	}
-	return fmt.Errorf("target %q not found", targetNames)
+	return nil
 }

@@ -9,13 +9,12 @@ import (
 	"fmt"
 	"io"
 	"mhetzi/btrfsBackup/btrfs"
+	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/sysd"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -36,7 +35,7 @@ type BtrfsReceive struct {
 	targetPath      string
 }
 
-func NewBtrfsReceive(metadata *btrfs.ToReceiverMetadata, target btrfs.TargetConfig, stderr io.Writer) (*BtrfsReceive, error) {
+func NewBtrfsReceive(metadata *btrfs.ToReceiverMetadata, target config.TargetConfig, stderr io.Writer) (*BtrfsReceive, error) {
 	if metadata == nil || metadata.Snapshot == nil || *metadata.Snapshot == "" {
 		return nil, fmt.Errorf("receive metadata does not contain a snapshot name")
 	}
@@ -181,17 +180,16 @@ func logReceiveError(err error) {
 	}
 }
 
-func runReceiveMode(options CLIOptions, config *Config) error {
-	config, err := LoadConfig(options.ConfigFile)
-	if config != nil {
-		units, err := sysd.NewSystemdUnits(config.SystemdUnits)
+func runReceiveMode(options CLIOptions, c *config.Config) error {
+	if c != nil {
+		units, err := sysd.NewSystemdUnits(c.SystemdUnits)
 		if err != nil {
 			fmt.Fprintf(stderr, "load systemd units: %v\n", err)
 		}
 		units.StartingBackup()
 		defer units.FinishedBackup()
 	}
-	err = receive(options.HostSpawn, options.RestrictPath, nil, config)
+	err := receive(options.HostSpawn, options.RestrictPath, nil, c)
 	/* Maybe it reaches the sender, if it is alive and there was some other error */
 	if err == nil {
 		fmt.Fprintln(stderr, "Receive completed successfully")
@@ -204,7 +202,7 @@ func runReceiveMode(options CLIOptions, config *Config) error {
 	return err
 }
 
-func validateReceiveTarget(target *btrfs.TargetConfig) error {
+func validateReceiveTarget(target *config.TargetConfig) error {
 	if target.Path == "" || target.Path == "." || target.Path == ".." || !filepath.IsAbs(target.Path) {
 		return fmt.Errorf("receive target %q must have an absolute path", target.Name)
 	}
@@ -213,26 +211,6 @@ func validateReceiveTarget(target *btrfs.TargetConfig) error {
 
 func printReceiveProgress(sent, total uint64, elapsed time.Duration, buff_unread, buff_size int) {
 	printProgress(sent, total, elapsed, buff_unread, buff_size, "Receive progress")
-}
-
-func lsSnapshots(path string) (entries []string, err error) {
-	var osent []os.DirEntry
-	entries = make([]string, 0)
-	err = nil
-
-	osent, err = os.ReadDir(path)
-	if err != nil {
-		return
-	}
-
-	for _, ent := range osent {
-		if ent.IsDir() {
-			entries = append(entries, ent.Name())
-		} else {
-			fmt.Fprintf(stderr, "ignoring file %s\n", ent.Name())
-		}
-	}
-	return
 }
 
 func writeResponseEnvelope(output io.Writer, metadata btrfs.FromReceiverMetadata) error {
@@ -287,7 +265,7 @@ func rejectReceiveProtocolVersion(output io.Writer, requestVersion uint32) error
 	return rejection
 }
 
-func receive(hostSpawn bool, restrictPath string, target *btrfs.TargetConfig, config *Config) error {
+func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, cfg *config.Config) error {
 	errfile, logErr := os.OpenFile("/tmp/btrfsBackup.info.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0644)
 	if logErr != nil {
 		fmt.Fprintf(stderr, "open receive log: %v\n", logErr)
@@ -489,10 +467,10 @@ func receive(hostSpawn bool, restrictPath string, target *btrfs.TargetConfig, co
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			if metadata.SizeBytes == 0 || metadata.SizeBytes > btrfs.MaxBenchmarkTransferSize {
+			if metadata.SizeBytes == 0 || metadata.SizeBytes > config.MaxBenchmarkTransferSize {
 				err := fmt.Errorf(
 					"benchmark size must be between 1 and %s",
-					btrfs.FormatBytes(btrfs.MaxBenchmarkTransferSize),
+					btrfs.FormatBytes(config.MaxBenchmarkTransferSize),
 				)
 				writeErr(res, stdout, err, true)
 				return err
@@ -511,7 +489,7 @@ func receive(hostSpawn bool, restrictPath string, target *btrfs.TargetConfig, co
 		}
 
 		if target == nil && metadata.TargetPath != "" {
-			target = &btrfs.TargetConfig{Path: metadata.TargetPath}
+			target = &config.TargetConfig{Path: metadata.TargetPath}
 		}
 		if target != nil && metadata.TargetPath != "" {
 			if err := validateReceiveTarget(target); err != nil {
@@ -530,7 +508,7 @@ func receive(hostSpawn bool, restrictPath string, target *btrfs.TargetConfig, co
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			res.SnapshotList, err = lsSnapshots(target.Path)
+			res.SnapshotList, err = btrfs.LsSnapshots(target.Path)
 			if err != nil {
 				logf("lsSnapshots: %v\n", err)
 				writeErr(res, stdout, err, true)
@@ -566,8 +544,8 @@ func receive(hostSpawn bool, restrictPath string, target *btrfs.TargetConfig, co
 				return err
 			}
 
-			if config != nil && config.Receiver != nil && config.Receiver.ExclusiveTargets {
-				lock, err := getFlock(config, target)
+			if cfg != nil && cfg.Receiver != nil && cfg.Receiver.ExclusiveTargets {
+				lock, err := getFlock(cfg, target)
 				if err != nil {
 					logf("getFlock: %v\n", err)
 					writeErr(res, stdout, err, true)
@@ -616,7 +594,7 @@ func receive(hostSpawn bool, restrictPath string, target *btrfs.TargetConfig, co
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			snaps, err := getIncompleteSnapshots(target.Path)
+			snaps, err := btrfs.GetIncompleteSnapshots(target.Path)
 			if err != nil {
 				logf("getIncompleteSnapshots: %v\n", err)
 				logReceiveError(err)
@@ -760,7 +738,7 @@ func getMetadata(input *bufio.Reader) (*btrfs.ToReceiverMetadata, error) {
 	if err := binary.Read(input, binary.LittleEndian, &metadataLength); err != nil {
 		return nil, fmt.Errorf("read receive metadata length: %w", err)
 	}
-	if metadataLength == 0 || metadataLength > btrfs.MaxEnvelopeMetadataSize {
+	if metadataLength == 0 || metadataLength > config.MaxEnvelopeMetadataSize {
 		return nil, fmt.Errorf("invalid receive metadata length %d", metadataLength)
 	}
 	metadataBytes := make([]byte, metadataLength)
@@ -774,28 +752,7 @@ func getMetadata(input *bufio.Reader) (*btrfs.ToReceiverMetadata, error) {
 	return &metadata, nil
 }
 
-func getIncompleteSnapshots(targetPath string) (snapshots []string, err error) {
-	snapshots = nil
-	err = nil
-
-	var infos []*SubvolumeInfo
-
-	infos, err = getSubvolumeInfos(targetPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "failed to get subvolume infos for %s: %v\n", targetPath, err)
-		return
-	}
-	for _, info := range infos {
-		if info.ReceivedUUID == "" || info.ReceivedUUID == "-" || !strings.Contains(info.Flags, "readonly") {
-			real_path := path.Join(targetPath, info.Name)
-			snapshots = append(snapshots, real_path)
-			fmt.Fprintf(stderr, "garbled snapshot %s\n", real_path)
-		}
-	}
-	return
-}
-
-func getFlock(c *Config, target *btrfs.TargetConfig) (lock *flock.Flock, err error) {
+func getFlock(c *config.Config, target *config.TargetConfig) (lock *flock.Flock, err error) {
 	lock = nil
 	err = nil
 	if target == nil {

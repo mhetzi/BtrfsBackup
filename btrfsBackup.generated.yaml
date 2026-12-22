@@ -1,0 +1,82 @@
+# Converted from /tmp/btrbk.conf. Review paths and policy before installing.
+progress_report_sock: /run/btrfsBackup/progress.sock
+
+retain_snaps: 6h
+retain_snaps_min: 1h
+retain_target: 7d 4w 2m
+retain_target_min: 1h
+compress_stream: true
+cache_size_diff: false
+save_report_path: ""
+
+targets:
+  - name: archiv
+    type: local
+    path: /mnt/archiv/ServerArchiv
+
+volumes:
+  - subvol_path: /mnt/mainArray/config
+    snapshot_dir: /mnt/mainArray/snapshots
+    target_names: [archiv]
+    retain_target: 24h 31d 4m
+
+  - subvol_path: /mnt/mainArray/docker
+    snapshot_dir: /mnt/mainArray/snapshots
+    target_names: [archiv]
+    retain_target: 1w 1m
+
+  - subvol_path: /mnt/mainArray/Benutzer
+    snapshot_dir: /mnt/mainArray/snapshots
+    target_names: [archiv]
+    retain_target: 1d 1w 1m
+
+  - subvol_path: /mnt/mainArray/pxe
+    snapshot_dir: /mnt/mainArray/snapshots
+    target_names: [archiv]
+    retain_target: 2h 15d 4w 1m
+
+  - subvol_path: /mnt/mainArray/tftp
+    snapshot_dir: /mnt/mainArray/snapshots
+    target_names: [archiv]
+    retain_target: 2h 15d 4w 1m
+
+  - subvol_path: /mnt/mainArray/Wurzel
+    snapshot_dir: /mnt/mainArray/snapshots
+    target_names: [archiv]
+    retain_target: 1h 2d 4w 1m
+
+  - subvol_path: /mnt/dataArray/disk_images
+    snapshot_dir: /mnt/dataArray/snapshots
+    target_names: [archiv]
+    retain_target: 24h 31d 2m
+
+  - subvol_path: /mnt/dataArray/backups
+    snapshot_dir: /mnt/dataArray/snapshots
+    target_names: [archiv]
+    retain_target: 1d 1m
+
+  - subvol_path: /mnt/dataArray/daten
+    snapshot_dir: /mnt/dataArray/snapshots
+    target_names: [archiv]
+    retain_target: 2h 14d 1m
+
+  - subvol_path: /mnt/dataArray/nextcloud
+    snapshot_dir: /mnt/dataArray/snapshots
+    target_names: [archiv]
+    retain_target: 12h 15d 5m
+
+  - subvol_path: /mnt/dataArray/sync
+    snapshot_dir: /mnt/dataArray/snapshots
+    target_names: [archiv]
+    retain_target: 12h 5d 3m
+    compress_stream: false
+
+  - subvol_path: /mnt/dataArray/cams
+    snapshot_dir: /mnt/dataArray/snapshots
+    target_names: [archiv]
+    retain_snaps: 2h
+    retain_target: 1d 1h
+    compress_stream: false
+
+receiver:
+  exclusive_targets: true

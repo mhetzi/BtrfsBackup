@@ -55,6 +55,19 @@ func TestParseCLIBenchmarkRequiresTarget(t *testing.T) {
 	}
 }
 
+func TestParseCLIMonitor(t *testing.T) {
+	options, err := parseCLIArgs([]string{"--monitor", "--config", "/tmp/btrfsBackup.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options.Mode != ModeMonitor || options.ConfigFile != "/tmp/btrfsBackup.yaml" {
+		t.Fatalf("parsed options = %#v", options)
+	}
+	if _, err := parseCLIArgs([]string{"--monitor", "unexpected"}); err == nil {
+		t.Fatal("--monitor with positional arguments unexpectedly succeeded")
+	}
+}
+
 func TestParseCLISnapshotLabel(t *testing.T) {
 	options, err := parseCLIArgs([]string{"--snapshot", "--label", "before-update"})
 	if err != nil {
@@ -81,7 +94,7 @@ func TestPrintUsage(t *testing.T) {
 	if err := printUsage(&output); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Usage:", "--help, -h", "--receive", "--benchmark", "--label text", "--generate-authorized-key", "<btrfs send arguments>"} {
+	for _, want := range []string{"Usage:", "--help, -h", "--receive", "--monitor", "--benchmark", "--label text", "--generate-authorized-key", "<btrfs send arguments>"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("help output does not contain %q", want)
 		}

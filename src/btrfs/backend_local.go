@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"mhetzi/btrfsBackup/config"
+
 	"github.com/gofrs/flock"
 )
 
@@ -25,8 +27,8 @@ func (e *TryLockError) Error() string {
 }
 
 type LocalBackend struct {
-	target    TargetConfig
-	volume    VolumeConfig
+	target    config.TargetConfig
+	volume    config.VolumeConfig
 	stdout    io.Writer
 	stderr    io.Writer
 	ctx       context.Context
@@ -36,8 +38,8 @@ type LocalBackend struct {
 
 // NewLocalBackend creates a backend that transfers snapshots to a local Btrfs target.
 func NewLocalBackend(
-	target TargetConfig,
-	volume VolumeConfig,
+	target config.TargetConfig,
+	volume config.VolumeConfig,
 	stdout, stderr io.Writer,
 	ctx context.Context,
 	callbacks TransferCallbacks,
@@ -107,6 +109,7 @@ func (backend *LocalBackend) Clean(retain, retainMin string) (result CleanedSnap
 		created time.Time
 	}
 	snapshots := make([]snapshot, 0, len(entries))
+
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -124,7 +127,10 @@ func (backend *LocalBackend) Clean(retain, retainMin string) (result CleanedSnap
 	})
 
 	kept := make(map[byte]int)
-	var toDelete []string
+	toDelete, err := GetIncompleteSnapshots(backend.target.Path)
+	if err != nil {
+		return CleanedSnapshots{}, fmt.Errorf("get incomplete snapshots: %w", err)
+	}
 	for _, snapshot := range snapshots {
 		age := now.Sub(snapshot.created)
 		if age < minimumAge {
@@ -273,15 +279,13 @@ func (backend *LocalBackend) TransferSnapshot(snapshot SnapshotTransfer) (result
 		return fmt.Errorf("start btrfs receive: %w", err)
 	}
 
-	var reader io.Reader = stream
-	if snapshot.IncerementalSize > 0 {
-		progress := func(sent, total uint64, elapsed time.Duration, buffered, size int) {
-			for _, callback := range backend.callbacks.Progress {
-				callback(sent, total, elapsed, buffered, size)
-			}
+	progress := func(sent, total uint64, elapsed time.Duration, buffered, size int) {
+		for _, callback := range backend.callbacks.Progress {
+			callback(sent, total, elapsed, buffered, size)
 		}
-		reader = NewProgressReader(stream, snapshot.IncerementalSize, progress)
 	}
+	reader := NewProgressReader(stream, snapshot.IncerementalSize, progress)
+
 	_, copyErr := io.Copy(receiveInput, reader)
 	closeErr := receiveInput.Close()
 	if copyErr != nil {

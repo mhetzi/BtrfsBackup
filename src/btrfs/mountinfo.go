@@ -2,6 +2,8 @@ package btrfs
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/big"
@@ -73,10 +75,24 @@ func UUIDForPath(path string) (string, error) {
 
 func TargetLockPath(path string) (string, error) {
 	uuid, err := UUIDForPath(path)
-	if err != nil {
-		return "", fmt.Errorf("get target filesystem UUID: %w", err)
+	if err == nil {
+		return targetLockPathForIdentity(uuid, ""), nil
 	}
-	return filepath.Join(os.TempDir(), "btrfs-backup-"+uuid+".lock"), nil
+
+	mountPoint, _, _, mountErr := findMountInfo(path)
+	if mountErr != nil {
+		return "", fmt.Errorf("get target filesystem UUID: %v; find target mountpoint: %w", err, mountErr)
+	}
+	return targetLockPathForIdentity("", mountPoint), nil
+}
+
+func targetLockPathForIdentity(uuid, mountPoint string) string {
+	identity := uuid
+	if identity == "" {
+		hash := sha256.Sum256([]byte(filepath.Clean(mountPoint)))
+		identity = "mount-" + hex.EncodeToString(hash[:])
+	}
+	return filepath.Join(os.TempDir(), "btrfs-backup-"+identity+".lock")
 }
 
 func FindMountInfoFromReader(r io.Reader, path string) (mountPoint, dev, devPath string, err error) {

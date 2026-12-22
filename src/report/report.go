@@ -1,13 +1,17 @@
 package report
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
+	"os"
 	"time"
 )
 
 type Report struct {
 	started       time.Time
+	ended         time.Time
 	Created       map[string][]string
 	Transmitted   map[string][]string
 	Deleted       map[string][]string
@@ -54,4 +58,21 @@ func (r *Report) PrintReport(stream io.Writer) {
 		}
 	}
 	fmt.Fprintln(stream, "=== BtrfsBackup End Report ===")
+}
+
+func (r *Report) ExportReport(file_path string) error {
+	r.ended = time.Now()
+
+	p, err := os.OpenFile(file_path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open report file %q: %w", file_path, err)
+	}
+	defer p.Close()
+	je := jsontext.NewEncoder(p)
+	err = json.MarshalEncode(je, r, jsontext.Multiline(false))
+	if err != nil {
+		return fmt.Errorf("failed to encode report to file %q: %w", file_path, err)
+	}
+	p.Write([]byte("\n"))
+	return nil
 }

@@ -402,7 +402,7 @@ func TestParseMinimumAge(t *testing.T) {
 
 func TestSnapshotsToDeleteRespectsMinimumAge(t *testing.T) {
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
-	snapshots := []snapshotEntry{{path: "/snap/recent", created: now.Add(-time.Hour)}}
+	snapshots := []SnapshotEntry{{path: "/snap/recent", created: now.Add(-time.Hour)}}
 	paths := snapshotsToDelete(snapshots, map[byte]int{'h': 0}, now, 2*24*time.Hour)
 	if len(paths) != 0 {
 		t.Fatalf("paths to delete = %#v, want no paths", paths)
@@ -411,7 +411,7 @@ func TestSnapshotsToDeleteRespectsMinimumAge(t *testing.T) {
 
 func TestSnapshotsToDeleteKeepsNewestPerAgeUnit(t *testing.T) {
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
-	snapshots := []snapshotEntry{
+	snapshots := []SnapshotEntry{
 		{path: "/snap/h-old", created: now.Add(-3 * 24 * time.Hour)},
 		{path: "/snap/h-new", created: now.Add(-2 * time.Hour)},
 		{path: "/snap/h-newest", created: now.Add(-time.Hour)},

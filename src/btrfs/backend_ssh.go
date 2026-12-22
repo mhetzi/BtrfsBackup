@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/report"
 	"os"
 	"os/exec"
@@ -17,15 +18,6 @@ import (
 	"strings"
 	"time"
 )
-
-// VolumeConfig holds volume-specific configuration needed for transfers
-type VolumeConfig struct {
-	CompressStream   bool
-	CacheSizeDiff    bool
-	ExclusiveTargets bool
-	RetainTarget     RetainString
-	RetainTargetMin  RetainString
-}
 
 const PROTO_VER = 5
 const maxTransferChunkSize = 8 << 20
@@ -41,20 +33,20 @@ var ErrReceiveParentMissing = errors.New("receive parent snapshot is missing")
 var ErrReceiveSnapshotExists = errors.New("receive snapshot already exists")
 
 type ToReceiverMetadata struct {
-	Version         uint32       `json:"version"`
-	Snapshot        *string      `json:"snapshot,omitempty"`
-	Parent          *string      `json:"parent,omitempty"`
-	SizeBytes       uint64       `json:"size_bytes,omitempty"`
-	TargetPath      string       `json:"target_path"`
-	RetainTarget    RetainString `json:"retain_target,omitempty"`
-	RetainTargetMin RetainString `json:"retain_target_min,omitempty"`
-	UseBuffer       int32        `json:"use_buffer,omitempty"`
-	ListSnapshots   bool         `json:"list_snapshots"`
-	CleanupTarget   bool         `json:"cleanup_target,omitempty"`
-	Exit            bool         `json:"exit,omitempty"`
-	ToDelete        string       `json:"delete_subvol,omitempty"`
-	BenchmarkStart  bool         `json:"benchmark_start,omitempty"`
-	GetVersion      bool         `json:"get_version,omitempty"`
+	Version         uint32              `json:"version"`
+	Snapshot        *string             `json:"snapshot,omitempty"`
+	Parent          *string             `json:"parent,omitempty"`
+	SizeBytes       uint64              `json:"size_bytes,omitempty"`
+	TargetPath      string              `json:"target_path"`
+	RetainTarget    config.RetainString `json:"retain_target,omitempty"`
+	RetainTargetMin config.RetainString `json:"retain_target_min,omitempty"`
+	UseBuffer       int32               `json:"use_buffer,omitempty"`
+	ListSnapshots   bool                `json:"list_snapshots"`
+	CleanupTarget   bool                `json:"cleanup_target,omitempty"`
+	Exit            bool                `json:"exit,omitempty"`
+	ToDelete        string              `json:"delete_subvol,omitempty"`
+	BenchmarkStart  bool                `json:"benchmark_start,omitempty"`
+	GetVersion      bool                `json:"get_version,omitempty"`
 }
 
 type FromReceiverMetadata struct {
@@ -84,8 +76,8 @@ type SSHBackend struct {
 	stdout *io.Writer
 	stderr *io.Writer
 
-	target     TargetConfig
-	volume     VolumeConfig
+	target     config.TargetConfig
+	volume     config.VolumeConfig
 	parent_ctx context.Context
 	callbacks  TransferCallbacks
 	reporter   *report.Report
@@ -100,8 +92,8 @@ type SSHBackend struct {
 
 // NewSSHBackend creates a new SSH backend for transferring snapshots
 func NewSSHBackend(
-	target TargetConfig,
-	volume VolumeConfig,
+	target config.TargetConfig,
+	volume config.VolumeConfig,
 	stdout *io.Writer,
 	stderr *io.Writer,
 	ctx context.Context,
@@ -389,8 +381,8 @@ func (sb *SSHBackend) sendEndFrame(sequence, expectedBytes uint64) error {
 }
 
 func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []byte) (time.Duration, error) {
-	if size == 0 || size > MaxBenchmarkTransferSize {
-		return 0, fmt.Errorf("benchmark size must be between 1 and %s", FormatBytes(MaxBenchmarkTransferSize))
+	if size == 0 || size > config.MaxBenchmarkTransferSize {
+		return 0, fmt.Errorf("benchmark size must be between 1 and %s", FormatBytes(config.MaxBenchmarkTransferSize))
 	}
 	if blockSize <= 0 || blockSize > maxTransferChunkSize {
 		return 0, fmt.Errorf("benchmark block size must be between 1 and %s", FormatBytes(maxTransferChunkSize))
@@ -487,8 +479,8 @@ func (sb *SSHBackend) Clean(retain, retain_min string) (CleanedSnapshots, error)
 		Version:         PROTO_VER,
 		TargetPath:      sb.target.Path,
 		CleanupTarget:   true,
-		RetainTarget:    RetainString(retain),
-		RetainTargetMin: RetainString(retain_min),
+		RetainTarget:    config.RetainString(retain),
+		RetainTargetMin: config.RetainString(retain_min),
 	}
 	err := sb.writeReceiveEnvelope(meta)
 	if err != nil {
@@ -555,7 +547,7 @@ func (sb *SSHBackend) SetCallbacks(callbacks TransferCallbacks) {
 }
 
 // GetTarget returns the SSH target configuration
-func (sb *SSHBackend) GetTarget() TargetConfig {
+func (sb *SSHBackend) GetTarget() config.TargetConfig {
 	return sb.target
 }
 
@@ -611,7 +603,7 @@ func (sb *SSHBackend) read_response() (*FromReceiverMetadata, error) {
 	if err := binary.Read(sb.ssh_out, binary.LittleEndian, &metadataLength); err != nil {
 		return nil, fmt.Errorf("read response metadata length: %w", err)
 	}
-	if metadataLength == 0 || metadataLength > MaxEnvelopeMetadataSize {
+	if metadataLength == 0 || metadataLength > config.MaxEnvelopeMetadataSize {
 		return nil, fmt.Errorf("invalid response metadata length %d", metadataLength)
 	}
 	metadataBytes := make([]byte, metadataLength)

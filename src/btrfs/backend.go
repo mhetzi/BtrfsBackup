@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mhetzi/btrfsBackup/config"
 	"path/filepath"
 )
 
 // NewTransferBackend selects the implementation for a configured target.
 func NewTransferBackend(
-	target TargetConfig,
-	volume VolumeConfig,
+	target config.TargetConfig,
+	volume config.VolumeConfig,
 	stdout, stderr io.Writer,
 	ctx context.Context,
 	callbacks TransferCallbacks,
@@ -21,9 +22,11 @@ func NewTransferBackend(
 	}
 
 	switch target.Type {
-	case "", TARGET_LOCAL:
+	case config.TARGET_LOCAL:
+		fmt.Fprintf(stderr, "Creating local backend for target %q at path %q\n", target.Name, target.Path)
 		return NewLocalBackend(target, volume, stdout, stderr, ctx, callbacks, tryLock), nil
-	case TARGET_SSH:
+	case config.TARGET_SSH:
+		fmt.Fprintf(stderr, "Creating SSH backend for target %q at path %q\n", target.Name, target.Path)
 		return NewSSHBackend(target, volume, &stdout, &stderr, ctx, callbacks)
 	default:
 		return nil, fmt.Errorf("unsupported target type %q", target.Type)

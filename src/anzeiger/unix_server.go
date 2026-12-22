@@ -3,17 +3,28 @@ package anzeiger
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mhetzi/btrfsBackup/btrfs"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
+const (
+	maxMonitorLogs      = 1000
+	monitorClientQueue  = 128
+	monitorWriteTimeout = 2 * time.Second
+	monitorSocketMode   = 0660
+)
+
 type SrvMsg struct {
+	Type            string        `json:"type"`
 	SnapshotMessage string        `json:"snapshot_message,omitempty"`
 	SentBytes       uint64        `json:"sent_bytes,omitempty"`
 	TotalBytes      uint64        `json:"total_bytes,omitempty"`
@@ -21,132 +32,244 @@ type SrvMsg struct {
 	BuffSize        uint64        `json:"buff_size,omitempty"`
 	ElapsedTime     time.Duration `json:"elapsed_time,omitempty"`
 	LogEntries      []string      `json:"log_entries,omitempty"`
-	IsDeltaMessage  bool          `json:"is_delta_msg,omitempty"`
 	Done            bool          `json:"done,omitempty"`
+	ExitCode        int           `json:"exit_code,omitempty"`
+}
+
+type monitorClient struct {
+	conn   *net.UnixConn
+	out    chan []byte
+	closed bool
 }
 
 type UnixServer struct {
 	unix_path   string
-	unix_listen net.Listener
+	unix_listen *net.UnixListener
 	lock        sync.Mutex
+	clients     map[*monitorClient]struct{}
+	msg_buff    SrvMsg
 
-	accept_err error
-	clients    []net.Conn
+	stopping bool
+	stopOnce sync.Once
+	writers  sync.WaitGroup
+	scanners sync.WaitGroup
 
-	msg_buff SrvMsg
-
-	/* stdout and stderr are redirected to the log list */
-	stdout, stderr *io.Writer
+	stdout, stderr                 *io.Writer
+	stdoutPipe, stderrPipe         *io.PipeWriter
+	originalStdout, originalStderr io.Writer
 }
 
 func (srv *UnixServer) doListen() {
 	for {
-		sock, err := srv.unix_listen.Accept()
+		sock, err := srv.unix_listen.AcceptUnix()
 		if err != nil {
 			srv.lock.Lock()
-			srv.accept_err = err
+			stopping := srv.stopping
 			srv.lock.Unlock()
+			if !stopping {
+				fmt.Fprintf(srv.originalStderr, "accept monitor client: %v\n", err)
+			}
 			return
 		}
-		srv.lock.Lock()
 
-		msg_data, err := json.Marshal(srv.msg_buff)
-		if err != nil {
-			fmt.Fprintf(*srv.stderr, "Cant marshal %v to json. Err %v", srv.msg_buff, err)
-		} else {
-			_, serr := sock.Write(msg_data)
-			if serr != nil {
-				fmt.Fprintf(*srv.stderr, "Cant sent to new client. Err %v", serr)
-				sock.Close()
-			} else {
-				srv.clients = append(srv.clients, sock)
-			}
+		srv.lock.Lock()
+		if srv.stopping {
+			srv.lock.Unlock()
+			_ = sock.Close()
+			return
 		}
+		client := &monitorClient{
+			conn: sock,
+			out:  make(chan []byte, monitorClientQueue),
+		}
+		data, err := encodeMonitorMessage(srv.stateMessageLocked())
+		if err != nil {
+			srv.lock.Unlock()
+			_ = sock.Close()
+			fmt.Fprintf(srv.originalStderr, "encode initial monitor state: %v\n", err)
+			continue
+		}
+		srv.clients[client] = struct{}{}
+		srv.enqueueLocked(client, data)
+		srv.writers.Add(1)
+		go srv.writeClient(client)
 		srv.lock.Unlock()
 	}
 }
 
-func (srv *UnixServer) Stop() {
+func (srv *UnixServer) writeClient(client *monitorClient) {
+	defer srv.writers.Done()
+	defer srv.removeClient(client)
+	for message := range client.out {
+		if err := client.conn.SetWriteDeadline(time.Now().Add(monitorWriteTimeout)); err != nil {
+			return
+		}
+		if err := writeMonitorMessage(client.conn, message); err != nil {
+			return
+		}
+	}
+}
+
+func writeMonitorMessage(output io.Writer, message []byte) error {
+	for len(message) > 0 {
+		n, err := output.Write(message)
+		if err != nil {
+			return err
+		}
+		if n <= 0 || n > len(message) {
+			return io.ErrShortWrite
+		}
+		message = message[n:]
+	}
+	return nil
+}
+
+func (srv *UnixServer) removeClient(client *monitorClient) {
 	srv.lock.Lock()
 	defer srv.lock.Unlock()
+	srv.removeClientLocked(client)
+}
 
-	*srv.stdout = os.Stdout
-	*srv.stderr = os.Stderr
-
-	msg := SrvMsg{
-		Done: true,
+func (srv *UnixServer) removeClientLocked(client *monitorClient) {
+	if _, exists := srv.clients[client]; !exists {
+		return
 	}
-	msg_data, err := json.Marshal(msg)
-	srv.unix_listen.Close()
-	for _, client := range srv.clients {
-		if err == nil {
-			client.Write(msg_data)
+	delete(srv.clients, client)
+	if !client.closed {
+		close(client.out)
+		client.closed = true
+	}
+	_ = client.conn.Close()
+}
+
+func (srv *UnixServer) Stop(exitCode int) {
+	srv.stopOnce.Do(func() {
+		*srv.stdout = srv.originalStdout
+		*srv.stderr = srv.originalStderr
+
+		srv.lock.Lock()
+		srv.stopping = true
+		_ = srv.unix_listen.Close()
+		srv.lock.Unlock()
+
+		if err := srv.stdoutPipe.Close(); err != nil {
+			fmt.Fprintf(srv.originalStderr, "close monitor stdout pipe: %v\n", err)
 		}
-		client.Close()
+		if err := srv.stderrPipe.Close(); err != nil {
+			fmt.Fprintf(srv.originalStderr, "close monitor stderr pipe: %v\n", err)
+		}
+		srv.scanners.Wait()
+
+		srv.lock.Lock()
+		srv.msg_buff.Type = "done"
+		srv.msg_buff.Done = true
+		srv.msg_buff.ExitCode = exitCode
+		if exitCode == 0 {
+			srv.msg_buff.SnapshotMessage = "Backup completed"
+		} else {
+			srv.msg_buff.SnapshotMessage = fmt.Sprintf("Backup failed (exit code %d)", exitCode)
+		}
+		srv.publishLocked(srv.msg_buff)
+		for client := range srv.clients {
+			if !client.closed {
+				close(client.out)
+				client.closed = true
+			}
+		}
+		srv.lock.Unlock()
+		srv.writers.Wait()
+	})
+}
+
+func (srv *UnixServer) stateMessageLocked() SrvMsg {
+	state := srv.msg_buff
+	state.Type = "state"
+	state.LogEntries = append([]string(nil), srv.msg_buff.LogEntries...)
+	return state
+}
+
+func (srv *UnixServer) publishLocked(msg SrvMsg) {
+	data, err := encodeMonitorMessage(msg)
+	if err != nil {
+		fmt.Fprintf(srv.originalStderr, "encode monitor message: %v\n", err)
+		return
+	}
+	for client := range srv.clients {
+		srv.enqueueLocked(client, data)
 	}
 }
 
-func (srv *UnixServer) broadCast(msg SrvMsg) {
-	msg_data, err := json.Marshal(msg)
-	for _, client := range srv.clients {
-		if err != nil {
-			client.Write(msg_data)
-		}
+func encodeMonitorMessage(msg SrvMsg) ([]byte, error) {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func (srv *UnixServer) enqueueLocked(client *monitorClient, data []byte) {
+	message := append([]byte(nil), data...)
+	select {
+	case client.out <- message:
+	default:
+		srv.removeClientLocked(client)
 	}
 }
 
-func (srv *UnixServer) LogMessage(msg string, err bool) {
+func (srv *UnixServer) LogMessage(msg string, isError bool) {
 	msg = strings.ReplaceAll(msg, "[", "⌜")
 	msg = strings.ReplaceAll(msg, "]", "⌟")
 	msg = strings.ReplaceAll(msg, "(", "❪")
 	msg = strings.ReplaceAll(msg, ")", "❫")
 
-	var color = "green"
-	if err {
+	color := "green"
+	if isError {
 		color = "crimson"
 	}
-	fs := fmt.Sprintf("[%.200s](fg:%s,bg:)", msg, color)
+	formatted := fmt.Sprintf("[%.200s](fg:%s,bg:)", msg, color)
 
 	srv.lock.Lock()
 	defer srv.lock.Unlock()
-	srv.msg_buff.LogEntries = append(srv.msg_buff.LogEntries, fs)
-
-	smsg := SrvMsg{
-		LogEntries:     []string{fs},
-		IsDeltaMessage: true,
+	if srv.stopping {
+		return
 	}
-	srv.broadCast(smsg)
+	srv.msg_buff.LogEntries = append(srv.msg_buff.LogEntries, formatted)
+	if len(srv.msg_buff.LogEntries) > maxMonitorLogs {
+		copy(srv.msg_buff.LogEntries, srv.msg_buff.LogEntries[len(srv.msg_buff.LogEntries)-maxMonitorLogs:])
+		srv.msg_buff.LogEntries = srv.msg_buff.LogEntries[:maxMonitorLogs]
+	}
+	srv.publishLocked(SrvMsg{Type: "log", LogEntries: []string{formatted}})
 }
 
-func (srv *UnixServer) unixSendProgress(sent, total uint64, elapsed time.Duration, buff_unread, buff_size int) {
+func (srv *UnixServer) unixSendProgress(sent, total uint64, elapsed time.Duration, buffUnread, buffSize int) {
 	srv.lock.Lock()
 	defer srv.lock.Unlock()
+	if srv.stopping {
+		return
+	}
 	srv.msg_buff.SentBytes = sent
 	srv.msg_buff.TotalBytes = total
 	srv.msg_buff.ElapsedTime = elapsed
-	srv.msg_buff.BuffUnread = uint64(buff_unread)
-	srv.msg_buff.BuffSize = uint64(buff_size)
-
-	smsg := SrvMsg{
-		SentBytes:      sent,
-		TotalBytes:     total,
-		ElapsedTime:    elapsed,
-		BuffUnread:     uint64(buff_unread),
-		BuffSize:       uint64(buff_unread),
-		IsDeltaMessage: true,
-	}
-	srv.broadCast(smsg)
+	srv.msg_buff.BuffUnread = uint64(max(buffUnread, 0))
+	srv.msg_buff.BuffSize = uint64(max(buffSize, 0))
+	srv.publishLocked(SrvMsg{
+		Type:        "progress",
+		SentBytes:   sent,
+		TotalBytes:  total,
+		ElapsedTime: elapsed,
+		BuffUnread:  srv.msg_buff.BuffUnread,
+		BuffSize:    srv.msg_buff.BuffSize,
+	})
 }
 
 func (srv *UnixServer) TuiSetSnapshotName(name string) {
 	srv.lock.Lock()
 	defer srv.lock.Unlock()
-	srv.msg_buff.SnapshotMessage = name
-	smsg := SrvMsg{
-		IsDeltaMessage:  true,
-		SnapshotMessage: name,
+	if srv.stopping {
+		return
 	}
-	srv.broadCast(smsg)
+	srv.msg_buff.SnapshotMessage = name
+	srv.publishLocked(SrvMsg{Type: "snapshot", SnapshotMessage: name})
 }
 
 func (srv *UnixServer) TuiCountProgressPrinter(bytes uint64, lastProgress *time.Time, start time.Time) {
@@ -155,75 +278,110 @@ func (srv *UnixServer) TuiCountProgressPrinter(bytes uint64, lastProgress *time.
 		return
 	}
 	*lastProgress = now
-	elapsed := time.Since(start).Seconds()
-	if elapsed < 0.001 {
+	elapsed := time.Since(start)
+	if elapsed < time.Millisecond {
 		return
 	}
 	srv.lock.Lock()
 	defer srv.lock.Unlock()
-	srv.msg_buff.SentBytes = bytes
-	srv.msg_buff.ElapsedTime = time.Since(start)
-}
-
-func NewUnixServer(f string, stdout, stderr *io.Writer, btrfs_callbacks *[]btrfs.SendProgressCallback) (srv *UnixServer, err error) {
-	err = nil
-	srv = nil
-
-	old_stdout := *stdout
-
-	listener, err := net.Listen("unix", f)
-	if err != nil {
+	if srv.stopping {
 		return
 	}
+	srv.msg_buff.SentBytes = bytes
+	srv.msg_buff.TotalBytes = 0
+	srv.msg_buff.ElapsedTime = elapsed
+	srv.publishLocked(SrvMsg{
+		Type:        "progress",
+		SentBytes:   bytes,
+		ElapsedTime: elapsed,
+	})
+}
 
-	srv = &UnixServer{
-		unix_path:   f,
-		unix_listen: listener,
-		msg_buff: SrvMsg{
-			SnapshotMessage: "",
-			SentBytes:       0,
-			TotalBytes:      0,
-			BuffUnread:      0,
-			BuffSize:        0,
-			ElapsedTime:     0,
-			LogEntries:      make([]string, 2000),
-			IsDeltaMessage:  false,
-		},
-		accept_err: nil,
-		clients:    make([]net.Conn, 0, 4),
-		lock:       sync.Mutex{},
+func NewUnixServer(socketPath string, stdout, stderr *io.Writer, btrfsCallbacks *[]btrfs.SendProgressCallback) (*UnixServer, error) {
+	if socketPath == "" {
+		return nil, fmt.Errorf("monitor socket path must not be empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0750); err != nil {
+		return nil, fmt.Errorf("create monitor socket directory: %w", err)
+	}
+	if err := removeStaleMonitorSocket(socketPath); err != nil {
+		return nil, err
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("listen on monitor socket %q: %w", socketPath, err)
+	}
+	listener.SetUnlinkOnClose(true)
+	if err := os.Chmod(socketPath, monitorSocketMode); err != nil {
+		_ = listener.Close()
+		return nil, fmt.Errorf("set monitor socket permissions: %w", err)
 	}
 
-	*btrfs_callbacks = append(*btrfs_callbacks, srv.unixSendProgress)
+	originalStdout, originalStderr := *stdout, *stderr
+	stdoutRead, stdoutPipe := io.Pipe()
+	stderrRead, stderrPipe := io.Pipe()
+	srv := &UnixServer{
+		unix_path:      socketPath,
+		unix_listen:    listener,
+		clients:        make(map[*monitorClient]struct{}),
+		msg_buff:       SrvMsg{Type: "state", LogEntries: make([]string, 0, maxMonitorLogs)},
+		stdout:         stdout,
+		stderr:         stderr,
+		stdoutPipe:     stdoutPipe,
+		stderrPipe:     stderrPipe,
+		originalStdout: originalStdout,
+		originalStderr: originalStderr,
+	}
+	*btrfsCallbacks = append(*btrfsCallbacks, srv.unixSendProgress)
 
-	fmt.Fprint(*stdout, "Redirecting stdout/stderr to log list...\n")
-	infoPipeRead, infoPipeWrite := io.Pipe()
-	*stdout = infoPipeWrite
-	errPipeRead, errPipeWrite := io.Pipe()
-	*stderr = errPipeWrite
-	srv.stdout = stdout
-	srv.stderr = stderr
+	fmt.Fprintln(originalStdout, "Redirecting stdout/stderr to log list and system journal...")
+	*stdout = io.MultiWriter(originalStdout, stdoutPipe)
+	*stderr = io.MultiWriter(originalStderr, stderrPipe)
+	fmt.Fprintln(originalStdout, "Starting log scanners...")
 
-	fmt.Fprintln(old_stdout, "Starting Log Scanners...")
-	go func() {
-		infoScanner := bufio.NewScanner(infoPipeRead)
-		for infoScanner.Scan() {
-			srv.LogMessage(infoScanner.Text(), false)
-		}
-		if infoScanner.Err() != nil {
-			srv.LogMessage(infoScanner.Err().Error(), false)
-		}
-	}()
-	go func() {
-		errScanner := bufio.NewScanner(errPipeRead)
-		for errScanner.Scan() {
-			srv.LogMessage(errScanner.Text(), true)
-		}
-		if errScanner.Err() != nil {
-			srv.LogMessage(errScanner.Err().Error(), true)
-		}
-	}()
-
+	srv.scanners.Add(2)
+	go srv.scanLog(stdoutRead, false)
+	go srv.scanLog(stderrRead, true)
 	go srv.doListen()
-	return
+	return srv, nil
+}
+
+func removeStaleMonitorSocket(socketPath string) error {
+	info, err := os.Lstat(socketPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect monitor socket path: %w", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("monitor socket path %q exists and is not a socket", socketPath)
+	}
+
+	conn, err := net.DialTimeout("unix", socketPath, 250*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return fmt.Errorf("monitor socket %q is already in use", socketPath)
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("check existing monitor socket %q: %w", socketPath, err)
+	}
+	if err := os.Remove(socketPath); err != nil {
+		return fmt.Errorf("remove stale monitor socket %q: %w", socketPath, err)
+	}
+	return nil
+}
+
+func (srv *UnixServer) scanLog(input *io.PipeReader, isError bool) {
+	defer srv.scanners.Done()
+	defer input.Close()
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		srv.LogMessage(scanner.Text(), isError)
+	}
+	if err := scanner.Err(); err != nil {
+		srv.LogMessage(err.Error(), true)
+		_, _ = io.Copy(io.Discard, input)
+	}
 }

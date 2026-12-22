@@ -1,4 +1,4 @@
-package main
+package btrfs
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ func TestSnapshotsToDeleteKeepsDiagnosticsOffStdout(t *testing.T) {
 	stdout, stderr = &stdoutBuffer, &stderrBuffer
 
 	snapshotsToDelete(
-		[]snapshotEntry{{path: "/backup/snapshot", created: time.Now().Add(-48 * time.Hour)}},
+		[]SnapshotEntry{{path: "/backup/snapshot", created: time.Now().Add(-48 * time.Hour)}},
 		map[byte]int{'d': 1},
 		time.Now(),
 	)

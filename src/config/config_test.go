@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"os"
@@ -86,7 +86,7 @@ volumes:
 		t.Fatal(err)
 	}
 
-	config, err := LoadConfig(filename)
+	config, err := LoadConfig(filename, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ receiver:
 		t.Fatal(err)
 	}
 
-	config, err := LoadConfig(filename)
+	config, err := LoadConfig(filename, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

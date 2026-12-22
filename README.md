@@ -24,7 +24,8 @@ go build -buildvcs=false -o btrfsBackup .
 ```
 
 Or run the installation script from the repository root. It builds the program
-and installs it as `/usr/local/bin/btrfsBackup` (using `sudo` when needed):
+installs it as `/usr/local/bin/btrfsBackup`, and ensures the `btrfsbackup`
+system group exists (using `sudo` when needed):
 
 ```sh
 ./install.sh
@@ -41,18 +42,68 @@ sudo install -d -m 0750 /etc/btrfsBackup
 sudoedit /etc/btrfsBackup/config.yaml
 ```
 
+For systemd progress monitoring, set `progress_report_sock` in the
+configuration:
+
+```yaml
+progress_report_sock: /run/btrfsBackup/progress.sock
+```
+
+### systemd timer
+
+The repository includes a system-wide service and an hourly persistent timer.
+The service runs `btrfsBackup --all` as root using the default configuration.
+It creates the progress socket with mode `0660`, owned by root and the
+`btrfsbackup` group. The installer creates this group; add the user who will
+run the monitor:
+
+```sh
+sudo usermod -aG btrfsbackup "$USER"
+```
+
+Log out and back in after changing group membership. Install and enable the
+units after installing the binary and creating the configuration:
+
+```sh
+sudo install -m 0644 systemd/btrfsBackup.service systemd/btrfsBackup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now btrfsBackup.timer
+```
+
+Check the timer and recent service output with:
+
+```sh
+systemctl list-timers btrfsBackup.timer
+sudo journalctl -u btrfsBackup.service
+```
+
+To run a backup immediately, start the service manually:
+
+```sh
+sudo systemctl start btrfsBackup.service
+```
+
+Open the monitor in a terminal; it reconnects while the timer's oneshot service
+is inactive and displays the next run when it starts:
+
+```sh
+btrfsBackup --monitor --config /etc/btrfsBackup/config.yaml
+```
+
 ## Configuration
 
 This example uses placeholder paths and host names; adjust them to your Btrfs
 layout:
 
 ```yaml
+progress_report_sock: /run/btrfsBackup/progress.sock
 retain_snaps: 14d 4h
 retain_snaps_min: 2d
 retain_target: 31d 4w 2m 14d
 retain_target_min: 7d
 compress_stream: true
 cache_size_diff: true
+save_report_path: ""
 
 targets:
   - name: backup-server
@@ -93,6 +144,8 @@ global retention and transfer defaults.
 `exclusive_targets` enables a filesystem-UUID-based lock to serialize receives
 and local target operations that share the same lock directory. It is disabled
 when omitted. Configure it on each host that may write to the same target.
+
+`save_report_path` saves the end report to the specified path. Setting to empty ( "" ) disables it.
 
 ## SSH receiver setup
 
@@ -171,6 +224,7 @@ receiver processing, not Btrfs disk throughput.
 ## Other options
 
 - `--tui` displays transfer progress, rate, and ETA in the terminal.
+- `--monitor` displays progress and logs from the systemd background service.
 - `--force-cache` regenerates cached changed-byte estimates.
 - `--host-spawn` runs Btrfs commands through `host-spawn`, useful in some
   container environments.

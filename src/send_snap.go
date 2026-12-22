@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"mhetzi/btrfsBackup/btrfs"
+	"mhetzi/btrfsBackup/config"
 	"path/filepath"
 	"slices"
 	"time"
@@ -14,16 +15,16 @@ var Btrfs_send_progress_callbacks = make([]btrfs.SendProgressCallback, 0, 2)
 var sendProgressLineOpen bool
 
 type SnapshotSender struct {
-	volume    Volume
-	snapshots []snapshotEntry
-	target    btrfs.TargetConfig
+	volume    config.Volume
+	snapshots []btrfs.SnapshotEntry
+	target    config.TargetConfig
 	backend   btrfs.TransferBackend
 }
 
-func NewSnapshotSender(volume Volume, snapshots []snapshotEntry, target btrfs.TargetConfig, exclusiveTargets bool, ctx context.Context, tryLock bool) (*SnapshotSender, error) {
+func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, target config.TargetConfig, exclusiveTargets bool, ctx context.Context, tryLock bool) (*SnapshotSender, error) {
 	backend, err := btrfs.NewTransferBackend(
 		target,
-		btrfs.VolumeConfig{
+		config.VolumeConfig{
 			CompressStream:   volume.CompressStream,
 			CacheSizeDiff:    volume.CacheSizeDiff,
 			ExclusiveTargets: exclusiveTargets,
@@ -66,14 +67,14 @@ func (ss *SnapshotSender) SendSnapshot(index int) error {
 	if index < 0 || index >= len(ss.snapshots) {
 		return fmt.Errorf("snapshot index %d out of range", index)
 	}
-	snapshot := ss.snapshots[index].path
+	snapshot := ss.snapshots[index].Path
 	if snapshot == "" || !filepath.IsAbs(snapshot) {
 		return fmt.Errorf("invalid snapshot path %q", snapshot)
 	}
 
 	parent := ""
 	if index > 0 {
-		parent = ss.snapshots[index-1].path
+		parent = ss.snapshots[index-1].Path
 	}
 
 	fmt.Fprintf(stdout, "Found Parent %s for Snapshot %s\n", parent, snapshot)
@@ -88,9 +89,7 @@ func (ss *SnapshotSender) SendSnapshot(index int) error {
 func (ss *SnapshotSender) sendSnapshotWithParent(snapshot, parent string) error {
 	defer finishSendProgress()
 
-	if tuiAppState != nil {
-		tuiAppState.TuiSetSnapshotName(fmt.Sprintf("Sending snapshot %s to target %s", filepath.Base(snapshot), ss.target.Name))
-	}
+	updateSnapshotName(fmt.Sprintf("Sending snapshot %s to target %s", filepath.Base(snapshot), ss.target.Name))
 
 	var incrementalSize uint64
 	if ss.volume.CacheSizeDiff {

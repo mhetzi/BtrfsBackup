@@ -5,6 +5,7 @@ retain_target: 31d 4w 2m 14d
 retain_target_min: 7d
 compress_stream: false
 cache_size_diff: false
+save_report_path: "/tmp/btrfs-backup-report.json"
 targets:
     - path: /mnt/archiv/marcel-laptop
       type: ssh

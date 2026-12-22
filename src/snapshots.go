@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"mhetzi/btrfsBackup/btrfs"
+	"mhetzi/btrfsBackup/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 )
 
 /* Returns subvolume that was snapshoted, the snapshot of subvolume */
-func createSnapshot(volume Volume, label string) (subvolume string, snapshot string, err error) {
+func createSnapshot(volume config.Volume, label string) (subvolume string, snapshot string, err error) {
 	subvolume = filepath.Clean(volume.SubvolPath)
 	snapshotDir := filepath.Clean(volume.SnapshotDir)
 	if subvolume == "." || subvolume == "" {
@@ -63,7 +64,7 @@ func validateSnapshotLabel(label string) error {
 	return nil
 }
 
-func cacheSnapshotSizeDiff(volume Volume, snapshot string, hostSpawn bool, force_cache bool, ctx context.Context) error {
+func cacheSnapshotSizeDiff(volume config.Volume, snapshot string, hostSpawn bool, force_cache bool, ctx context.Context) error {
 	parent, err := latestSnapshot(volume.SnapshotDir, snapshot, filepath.Base(volume.SubvolPath))
 	args := []string{}
 	if err != nil {
@@ -84,9 +85,12 @@ func cacheSnapshotSizeDiff(volume Volume, snapshot string, hostSpawn bool, force
 		return fmt.Errorf("create btrfs send command: %w", err)
 	}
 	fmt.Fprintf(stdout, "Creating Size cache running: %v. \n", command.Args)
-	if tuiAppState != nil {
-		tuiAppState.TuiSetSnapshotName(fmt.Sprintf("Generating Size Diff for :%s", volume.SubvolPath))
-		counter.SetPrinter(tuiAppState.TuiCountProgressPrinter)
+	if updateSnapshotName(fmt.Sprintf("Generating Size Diff for :%s", volume.SubvolPath)) {
+		if tuiAppState != nil {
+			counter.SetPrinter(tuiAppState.TuiCountProgressPrinter)
+		} else if unixState != nil {
+			counter.SetPrinter(unixState.TuiCountProgressPrinter)
+		}
 	}
 	command.Stderr = stderr
 
@@ -114,27 +118,27 @@ func latestSnapshot(snapshotDir, exclude string, snapshotPrefix ...string) (stri
 	if err != nil {
 		return "", fmt.Errorf("read snapshot directory %q: %w", snapshotDir, err)
 	}
-	var latest snapshotEntry
+	var latest btrfs.SnapshotEntry
 	for _, entry := range entries {
 		path := filepath.Join(snapshotDir, entry.Name())
 		if !entry.IsDir() || path == exclude {
 			continue
 		}
 		created, ok := parseSnapshotName(entry.Name(), snapshotPrefix...)
-		if !ok || (latest.path != "" && !created.After(latest.created)) {
+		if !ok || (latest.Path != "" && !created.After(latest.Created)) {
 			continue
 		}
-		latest = snapshotEntry{path: path, created: created}
+		latest = btrfs.SnapshotEntry{Path: path, Created: created}
 	}
-	return latest.path, nil
+	return latest.Path, nil
 }
 
-func volumeSnapshots(volume Volume) ([]snapshotEntry, error) {
+func volumeSnapshots(volume config.Volume) ([]btrfs.SnapshotEntry, error) {
 	entries, err := os.ReadDir(volume.SnapshotDir)
 	if err != nil {
 		return nil, fmt.Errorf("read snapshot directory %q: %w", volume.SnapshotDir, err)
 	}
-	snapshots := make([]snapshotEntry, 0, len(entries))
+	snapshots := make([]btrfs.SnapshotEntry, 0, len(entries))
 	prefix := filepath.Base(volume.SubvolPath)
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -142,18 +146,19 @@ func volumeSnapshots(volume Volume) ([]snapshotEntry, error) {
 		}
 		created, ok := parseSnapshotName(entry.Name(), prefix)
 		if ok {
-			snapshots = append(snapshots, snapshotEntry{
-				path: filepath.Join(volume.SnapshotDir, entry.Name()), created: created,
+			snapshots = append(snapshots, btrfs.SnapshotEntry{
+				Path:    filepath.Join(volume.SnapshotDir, entry.Name()),
+				Created: created,
 			})
 		}
 	}
 	sort.Slice(snapshots, func(left, right int) bool {
-		return snapshots[left].created.Before(snapshots[right].created)
+		return snapshots[left].Created.Before(snapshots[right].Created)
 	})
 	return snapshots, nil
 }
 
-func cleanOldSnaps(volume Volume) error {
+func cleanOldSnaps(volume config.Volume) error {
 	if volume.RetainSnaps == "" {
 		return nil
 	}
@@ -166,14 +171,12 @@ func cleanOldSnaps(volume Volume) error {
 		return fmt.Errorf("read snapshot directory %q: %w", volume.SnapshotDir, err)
 	}
 
-	if tuiAppState != nil {
-		tuiAppState.TuiSetSnapshotName(fmt.Sprintf("Cleaning Old Snapshots for :%s", volume.SubvolPath))
-	} else {
+	if !updateSnapshotName(fmt.Sprintf("Cleaning Old Snapshots for :%s", volume.SubvolPath)) {
 		fmt.Fprintf(stdout, "Cleaning snapshots for: %s\n", volume.SubvolPath)
 	}
 
 	now := time.Now()
-	snapshots := make([]snapshotEntry, 0, len(entries))
+	snapshots := make([]btrfs.SnapshotEntry, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -182,9 +185,9 @@ func cleanOldSnaps(volume Volume) error {
 		if !ok {
 			continue
 		}
-		snapshots = append(snapshots, snapshotEntry{
-			path:    filepath.Join(volume.SnapshotDir, entry.Name()),
-			created: created,
+		snapshots = append(snapshots, btrfs.SnapshotEntry{
+			Path:    filepath.Join(volume.SnapshotDir, entry.Name()),
+			Created: created,
 		})
 	}
 	minimumAge, err := parseMinimumAge(volume.RetainSnapsMin)
@@ -220,7 +223,7 @@ func cleanOldSnaps(volume Volume) error {
 	return nil
 }
 
-func parseMinimumAge(value btrfs.RetainString) (time.Duration, error) {
+func parseMinimumAge(value config.RetainString) (time.Duration, error) {
 	if value == "" {
 		return 0, nil
 	}
@@ -265,7 +268,7 @@ func removeSnapshotSizeCache(snapshot string) error {
 	return nil
 }
 
-func cleanTargetSnapshots(targetPath string, retain btrfs.RetainString, minimum btrfs.RetainString, hostSpawn bool) (deleted []string, err error) {
+func cleanTargetSnapshots(targetPath string, retain config.RetainString, minimum config.RetainString, hostSpawn bool) (deleted []string, err error) {
 	rules, err := parseRetention(retain)
 	if err != nil {
 		return nil, fmt.Errorf("parse target retention: %w", err)
@@ -278,15 +281,16 @@ func cleanTargetSnapshots(targetPath string, retain btrfs.RetainString, minimum 
 	if err != nil {
 		return nil, fmt.Errorf("read target snapshot directory %q: %w", targetPath, err)
 	}
-	snapshots := make([]snapshotEntry, 0, len(entries))
+	snapshots := make([]btrfs.SnapshotEntry, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		created, ok := parseSnapshotName(entry.Name())
 		if ok {
-			snapshots = append(snapshots, snapshotEntry{
-				path: filepath.Join(targetPath, entry.Name()), created: created,
+			snapshots = append(snapshots, btrfs.SnapshotEntry{
+				Path:    filepath.Join(targetPath, entry.Name()),
+				Created: created,
 			})
 		}
 	}
@@ -311,12 +315,7 @@ type retentionRule struct {
 	unit  byte
 }
 
-type snapshotEntry struct {
-	path    string
-	created time.Time
-}
-
-func parseRetention(value btrfs.RetainString) (map[byte]int, error) {
+func parseRetention(value config.RetainString) (map[byte]int, error) {
 	rules := make(map[byte]int)
 	for token := range strings.FieldsSeq(string(value)) {
 		if len(token) < 2 {
@@ -352,18 +351,18 @@ func parseSnapshotName(name string, snapshotPrefix ...string) (time.Time, bool) 
 	return btrfs.ParseSnapshotTimestamp(name)
 }
 
-func snapshotsToDelete(snapshots []snapshotEntry, rules map[byte]int, now time.Time, minimumAge ...time.Duration) []string {
+func snapshotsToDelete(snapshots []btrfs.SnapshotEntry, rules map[byte]int, now time.Time, minimumAge ...time.Duration) []string {
 	sort.Slice(snapshots, func(left, right int) bool {
-		return snapshots[left].created.After(snapshots[right].created)
+		return snapshots[left].Created.After(snapshots[right].Created)
 	})
 	kept := make(map[byte]int)
 	var paths []string
 	for _, snapshot := range snapshots {
-		fmt.Fprintf(stderr, "Testing %s for cleanup\n", snapshot.path)
-		if len(minimumAge) > 0 && now.Sub(snapshot.created) < minimumAge[0] {
+		fmt.Fprintf(stderr, "Testing %s for cleanup\n", snapshot.Path)
+		if len(minimumAge) > 0 && now.Sub(snapshot.Created) < minimumAge[0] {
 			continue
 		}
-		unit := snapshotAgeUnit(now.Sub(snapshot.created))
+		unit := snapshotAgeUnit(now.Sub(snapshot.Created))
 		limit, configured := rules[unit]
 		if !configured {
 			limit = 1
@@ -373,8 +372,8 @@ func snapshotsToDelete(snapshots []snapshotEntry, rules map[byte]int, now time.T
 			kept[unit]++
 			continue
 		}
-		fmt.Fprintf(stderr, "Snapshot %s outside of Rules. Add to cleanlist...\n", snapshot.path)
-		paths = append(paths, snapshot.path)
+		fmt.Fprintf(stderr, "Snapshot %s outside of Rules. Add to cleanlist...\n", snapshot.Path)
+		paths = append(paths, snapshot.Path)
 	}
 	fmt.Fprintf(stderr, "Rules %v | Kept: %v\n", rules, kept)
 	return paths

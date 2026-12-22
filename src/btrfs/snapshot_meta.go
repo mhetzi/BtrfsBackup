@@ -1,9 +1,11 @@
-package main
+package btrfs
 
 import (
 	"bufio"
 	"fmt"
+	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -128,8 +130,9 @@ func getSubvolumeInfos(targetPath string) (infos []*SubvolumeInfo, err error) {
 	infos = make([]*SubvolumeInfo, 0)
 	err = nil
 
-	ls, err := lsSnapshots(targetPath)
+	ls, err := LsSnapshots(targetPath)
 	if err != nil {
+		err = fmt.Errorf("lsSnapshots: %w", err)
 		return
 	}
 	infos = make([]*SubvolumeInfo, 0, len(ls))
@@ -137,20 +140,50 @@ func getSubvolumeInfos(targetPath string) (infos []*SubvolumeInfo, err error) {
 		cmd := exec.Command("btrfs", "subvolume", "show", targetPath+"/"+name)
 		output, err := cmd.Output()
 		if err != nil {
-			exitErr, ok := err.(*exec.ExitError)
-			if ok {
-				fmt.Fprintf(stderr, "subvolume show: %s\n", string(exitErr.Stderr))
-				return nil, err
-			}
-			return nil, err
+			continue
 		}
 		info, err := ParseBtrfsSubvolumeShow(string(output))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse btrfs subvolume show output for %s: %w", targetPath+"/"+name, err)
 		}
 		infos = append(infos, info)
 	}
 
+	return
+}
+
+func LsSnapshots(path string) (entries []string, err error) {
+	var osent []os.DirEntry
+	entries = make([]string, 0)
+	err = nil
+
+	osent, err = os.ReadDir(path)
+	if err != nil {
+		return
+	}
+
+	for _, ent := range osent {
+		if ent.IsDir() {
+			entries = append(entries, ent.Name())
+		}
+	}
+	return
+}
+
+func GetIncompleteSnapshots(targetPath string) (paths []string, err error) {
+	paths = make([]string, 0)
+	err = nil
+
+	infos, err := getSubvolumeInfos(targetPath)
+	if err != nil {
+		return nil, fmt.Errorf("get subvolume infos: %w from %s", err, targetPath)
+	}
+	for _, info := range infos {
+		if info.ReceivedUUID == "" || info.ReceivedUUID == "-" || !strings.Contains(info.Flags, "readonly") {
+			real_path := path.Join(targetPath, info.Name)
+			paths = append(paths, real_path)
+		}
+	}
 	return
 }
 

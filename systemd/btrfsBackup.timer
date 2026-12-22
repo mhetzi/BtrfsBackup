@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Btrfs snapshot and backup hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=btrfsBackup.service
+
+[Install]
+WantedBy=timers.target

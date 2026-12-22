@@ -1,0 +1,14 @@
+[Unit]
+Description=Btrfs snapshot and backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=btrfsbackup
+RuntimeDirectory=btrfsBackup
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/local/bin/btrfsBackup --all --config /etc/btrfsBackup/config.yaml
+TimeoutStartSec=infinity
