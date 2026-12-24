@@ -3,7 +3,6 @@ package btrfs
 import (
 	"bufio"
 	"fmt"
-	"io"
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/report"
@@ -178,7 +177,7 @@ func LsSnapshots(path string) (entries []string, err error) {
 	return
 }
 
-func GetIncompleteSnapshots(targetPath string, stdout io.Writer) (paths []string, err error) {
+func GetIncompleteSnapshots(targetPath string) (paths []string, err error) {
 	paths = make([]string, 0)
 	err = nil
 
@@ -190,10 +189,8 @@ func GetIncompleteSnapshots(targetPath string, stdout io.Writer) (paths []string
 		if info.ReceivedUUID == "" || info.ReceivedUUID == "-" || !strings.Contains(info.Flags, "readonly") {
 			real_path := path.Join(targetPath, info.Name)
 			paths = append(paths, real_path)
-			if stdout != nil {
-				fmt.Fprintf(stdout, "Incomplete snapshot found: %s\n", real_path)
-				fmt.Fprintf(stdout, "btrfsinfo: %v\n\n", info)
-			}
+			stdio.OutPrintf("Incomplete snapshot found: %s\n", real_path)
+			stdio.OutPrintf("btrfsinfo: %v\n\n", info)
 		}
 	}
 	return

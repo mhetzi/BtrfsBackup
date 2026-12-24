@@ -105,6 +105,7 @@ type VolumeConfig struct {
 	RetainTarget     RetainString
 	RetainTargetMin  RetainString
 	Prefix           string
+	VolumePath       string
 }
 
 type Config struct {

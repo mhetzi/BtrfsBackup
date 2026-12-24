@@ -34,6 +34,7 @@ func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, ta
 			RetainTarget:     volume.RetainTarget,
 			RetainTargetMin:  volume.RetainTargetMin,
 			Prefix:           volume.GetPrefix(),
+			VolumePath:       volume.SubvolPath,
 		},
 		stdout,
 		stderr,

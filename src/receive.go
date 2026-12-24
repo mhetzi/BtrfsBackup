@@ -36,7 +36,8 @@ type BtrfsReceive struct {
 	targetPath      string
 }
 
-func NewBtrfsReceive(metadata *btrfs.ToReceiverMetadata, target config.TargetConfig, stderr io.Writer) (*BtrfsReceive, error) {
+func NewBtrfsReceive(metadata *btrfs.ToReceiverMetadata, target config.TargetConfig) (*BtrfsReceive, error) {
+	stderr := stdio.GetStderr()
 	if metadata == nil || metadata.Snapshot == nil || *metadata.Snapshot == "" {
 		return nil, fmt.Errorf("receive metadata does not contain a snapshot name")
 	}
@@ -184,6 +185,7 @@ func logReceiveError(err error) {
 
 func runReceiveMode(options CLIOptions, c *config.Config) error {
 	stderr := stdio.GetStderr()
+
 	if c != nil {
 		units, err := sysd.NewSystemdUnits(c.SystemdUnits)
 		if err != nil {
@@ -270,8 +272,9 @@ func rejectReceiveProtocolVersion(output io.Writer, requestVersion uint32) error
 }
 
 func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, cfg *config.Config) error {
-	stderr := stdio.GetStderr()
-	stdout := stdio.GetStdout()
+	stderr := os.Stderr
+	stdout := os.Stdout
+
 	errfile, logErr := os.OpenFile("/tmp/btrfsBackup.info.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0644)
 	if logErr != nil {
 		fmt.Fprintf(stderr, "open receive log: %v\n", logErr)
@@ -284,6 +287,8 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			fmt.Fprintf(errfile, format, args...)
 		}
 	}
+
+	stdio.RedirectStdoutStderr(errfile, stderr)
 
 	stream := bufio.NewReader(os.Stdin)
 	var receiver *BtrfsReceive
@@ -565,7 +570,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				}
 				targetLock = lock
 			}
-			receiver, err = NewBtrfsReceive(metadata, *target, stderr)
+			receiver, err = NewBtrfsReceive(metadata, *target)
 			if err != nil {
 				if errors.Is(err, btrfs.ErrReceiveParentMissing) || errors.Is(err, btrfs.ErrReceiveSnapshotExists) {
 					writeErr(res, stdout, err, false)
@@ -600,7 +605,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			snaps, err := btrfs.GetIncompleteSnapshots(target.Path, stderr)
+			snaps, err := btrfs.GetIncompleteSnapshots(target.Path)
 			if err != nil {
 				logf("getIncompleteSnapshots: %v\n", err)
 				logReceiveError(err)
@@ -609,6 +614,9 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			}
 			res.Garbled = snaps
 			for _, snap := range snaps {
+				if snap == "" {
+					continue
+				}
 				fmt.Fprintf(stderr, "Deleting incomplete Snapshot %s\n", snap)
 				logReceiveError(fmt.Errorf("Deleting incomplete Snapshot %s", snap))
 				if err := deleteSubvolume(snap, hostSpawn); err != nil {

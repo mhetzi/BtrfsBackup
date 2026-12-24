@@ -54,5 +54,5 @@ func ErrPrintf(format string, stuff ...any) (n int, e error) {
 	ioLock.Lock()
 	defer ioLock.Unlock()
 
-	return fmt.Fprintf(stdoutWriter, format, stuff...)
+	return fmt.Fprintf(stderrWriter, format, stuff...)
 }

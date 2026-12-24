@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,13 +27,15 @@ func (e *TryLockError) Error() string {
 }
 
 type LocalBackend struct {
-	target    config.TargetConfig
-	volume    config.VolumeConfig
-	stdout    io.Writer
-	stderr    io.Writer
-	ctx       context.Context
-	callbacks TransferCallbacks
-	tryLock   bool
+	target        config.TargetConfig
+	volume        config.VolumeConfig
+	stdout        io.Writer
+	stderr        io.Writer
+	ctx           context.Context
+	callbacks     TransferCallbacks
+	tryLock       bool
+	SizeRefreshed bool
+	pread         *ProgressReader
 }
 
 // NewLocalBackend creates a backend that transfers snapshots to a local Btrfs target.
@@ -75,7 +79,6 @@ func (backend *LocalBackend) GetVersion() (uint32, error) {
 
 func (backend *LocalBackend) Clean(retain, retainMin config.RetainString, keep string) (result CleanedSnapshots, resultErr error) {
 	stderr := stdio.GetStderr()
-	stdout := stdio.GetStdout()
 
 	if strings.TrimSpace(string(retain)) == "" {
 		return CleanedSnapshots{}, nil
@@ -96,7 +99,7 @@ func (backend *LocalBackend) Clean(retain, retainMin config.RetainString, keep s
 		return CleanedSnapshots{}, fmt.Errorf("clean target snapshots: %w", err)
 	}
 
-	garbled, err := GetIncompleteSnapshots(backend.target.Path, stdout)
+	garbled, err := GetIncompleteSnapshots(backend.target.Path)
 	if err != nil {
 		return CleanedSnapshots{}, fmt.Errorf("get incomplete snapshots: %w", err)
 	}
@@ -111,6 +114,42 @@ func (backend *LocalBackend) Clean(retain, retainMin config.RetainString, keep s
 	}
 
 	return CleanedSnapshots{DeletedSnapshots: deleted, GarbledSnapshots: garbled}, err
+}
+
+func (b *LocalBackend) refreshProgressSize() {
+	var size uint64
+	err := filepath.WalkDir(b.volume.VolumePath, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if !info.IsDir() {
+			size += uint64(info.Size())
+		}
+		return nil
+
+	})
+	if err != nil {
+		size = 0
+		stdio.OutPrintf("Recalc Subvolume size for progressbar failed: %v\n", err)
+	}
+	if b.pread != nil {
+		b.pread.total = size
+	}
+}
+
+func (backend *LocalBackend) mySendProgressCallback(sent, total uint64, elapsed time.Duration, buffered, size int) {
+	for _, callback := range backend.callbacks.Progress {
+		callback(sent, total, elapsed, buffered, size)
+	}
+	progress := float64(sent) * 100 / float64(total)
+	if progress >= 200 && !backend.SizeRefreshed {
+		backend.SizeRefreshed = true
+		go backend.refreshProgressSize()
+	}
 }
 
 func (backend *LocalBackend) TransferSnapshot(snapshot SnapshotTransfer) (resultErr error) {
@@ -164,12 +203,8 @@ func (backend *LocalBackend) TransferSnapshot(snapshot SnapshotTransfer) (result
 		return fmt.Errorf("start btrfs receive: %w", err)
 	}
 
-	progress := func(sent, total uint64, elapsed time.Duration, buffered, size int) {
-		for _, callback := range backend.callbacks.Progress {
-			callback(sent, total, elapsed, buffered, size)
-		}
-	}
-	reader := NewProgressReader(stream, snapshot.IncerementalSize, progress)
+	reader := NewProgressReader(stream, snapshot.IncerementalSize, backend.mySendProgressCallback)
+	backend.pread = reader
 
 	_, copyErr := io.Copy(receiveInput, reader)
 	closeErr := receiveInput.Close()
