@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"net"
 	"os"
@@ -54,7 +55,6 @@ type UnixServer struct {
 	writers  sync.WaitGroup
 	scanners sync.WaitGroup
 
-	stdout, stderr                 *io.Writer
 	stdoutPipe, stderrPipe         *io.PipeWriter
 	originalStdout, originalStderr io.Writer
 }
@@ -144,8 +144,7 @@ func (srv *UnixServer) removeClientLocked(client *monitorClient) {
 
 func (srv *UnixServer) Stop(exitCode int) {
 	srv.stopOnce.Do(func() {
-		*srv.stdout = srv.originalStdout
-		*srv.stderr = srv.originalStderr
+		stdio.RedirectStdoutStderr(srv.originalStdout, srv.originalStderr)
 
 		srv.lock.Lock()
 		srv.stopping = true
@@ -297,7 +296,7 @@ func (srv *UnixServer) TuiCountProgressPrinter(bytes uint64, lastProgress *time.
 	})
 }
 
-func NewUnixServer(socketPath string, stdout, stderr *io.Writer, btrfsCallbacks *[]btrfs.SendProgressCallback) (*UnixServer, error) {
+func NewUnixServer(socketPath string, btrfsCallbacks *[]btrfs.SendProgressCallback) (*UnixServer, error) {
 	if socketPath == "" {
 		return nil, fmt.Errorf("monitor socket path must not be empty")
 	}
@@ -317,6 +316,8 @@ func NewUnixServer(socketPath string, stdout, stderr *io.Writer, btrfsCallbacks 
 		return nil, fmt.Errorf("set monitor socket permissions: %w", err)
 	}
 
+	stdout, stderr := stdio.GetPairPointer()
+
 	originalStdout, originalStderr := *stdout, *stderr
 	stdoutRead, stdoutPipe := io.Pipe()
 	stderrRead, stderrPipe := io.Pipe()
@@ -325,8 +326,6 @@ func NewUnixServer(socketPath string, stdout, stderr *io.Writer, btrfsCallbacks 
 		unix_listen:    listener,
 		clients:        make(map[*monitorClient]struct{}),
 		msg_buff:       SrvMsg{Type: "state", LogEntries: make([]string, 0, maxMonitorLogs)},
-		stdout:         stdout,
-		stderr:         stderr,
 		stdoutPipe:     stdoutPipe,
 		stderrPipe:     stderrPipe,
 		originalStdout: originalStdout,
@@ -335,8 +334,11 @@ func NewUnixServer(socketPath string, stdout, stderr *io.Writer, btrfsCallbacks 
 	*btrfsCallbacks = append(*btrfsCallbacks, srv.unixSendProgress)
 
 	fmt.Fprintln(originalStdout, "Redirecting stdout/stderr to log list and system journal...")
-	*stdout = io.MultiWriter(originalStdout, stdoutPipe)
-	*stderr = io.MultiWriter(originalStderr, stderrPipe)
+	stdout_new := io.MultiWriter(originalStdout, stdoutPipe)
+	stderr_new := io.MultiWriter(originalStderr, stderrPipe)
+
+	stdio.RedirectStdoutStderr(stdout_new, stderr_new)
+
 	fmt.Fprintln(originalStdout, "Starting log scanners...")
 
 	srv.scanners.Add(2)

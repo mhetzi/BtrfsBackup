@@ -6,7 +6,7 @@ import (
 )
 
 func TestTransferRateAndETA(t *testing.T) {
-	rate, eta := transferRateAndETA(1<<20, 3<<20, 2*time.Second)
+	rate, eta := TransferRateAndETA(1<<20, 3<<20, 2*time.Second)
 	if rate != "512.0 KB/s" || eta != "4s" {
 		t.Fatalf("transferRateAndETA() = (%q, %q), want (%q, %q)", rate, eta, "512.0 KB/s", "4s")
 	}
@@ -22,7 +22,7 @@ func TestTransferRateAndETAWithoutKnownCompletion(t *testing.T) {
 		{sent: 2 << 20, total: 1 << 20, elapsed: time.Second},
 		{sent: 1 << 20, total: 2 << 20},
 	} {
-		rate, eta := transferRateAndETA(progress.sent, progress.total, progress.elapsed)
+		rate, eta := TransferRateAndETA(progress.sent, progress.total, progress.elapsed)
 		if eta != "--" {
 			t.Errorf("ETA for %#v = %q, want unknown", progress, eta)
 		}

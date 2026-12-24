@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"os"
 	"strings"
@@ -51,7 +52,7 @@ func (state *TuiAppState) TuiSendProgress(sent, total uint64, elapsed time.Durat
 			percent = int(progress)
 		}
 	}
-	rate, eta := transferRateAndETA(sent, total, elapsed)
+	rate, eta := TransferRateAndETA(sent, total, elapsed)
 
 	state.app_lock.Lock()
 	if state.stopped.Load() {
@@ -73,7 +74,7 @@ func (state *TuiAppState) TuiSendProgress(sent, total uint64, elapsed time.Durat
 	}
 }
 
-func CreateAppState(stdout, stderr *io.Writer, btrfs_callbacks *[]btrfs.SendProgressCallback) *TuiAppState {
+func CreateAppState(btrfs_callbacks *[]btrfs.SendProgressCallback) *TuiAppState {
 	state := &TuiAppState{
 		snapshot_name: "No snapshot",
 		logs:          make([]string, 0, 1000),
@@ -84,18 +85,21 @@ func CreateAppState(stdout, stderr *io.Writer, btrfs_callbacks *[]btrfs.SendProg
 		app_lock:      sync.Mutex{},
 	}
 
-	old_stdout := *stdout
-	old_stderr := *stderr
+	old_stdout := stdio.GetStdout()
+	old_stderr := stdio.GetStderr()
 
-	fmt.Fprint(*stdout, "Redirecting stdout/stderr to log list...\n")
+	fmt.Fprint(old_stdout, "Redirecting stdout/stderr to log list...\n")
 	infoPipeRead, infoPipeWrite := io.Pipe()
-	*stdout = infoPipeWrite
+	stdout := infoPipeWrite
 	state.stdoutPipe = infoPipeWrite
 	errPipeRead, errPipeWrite := io.Pipe()
-	*stderr = errPipeWrite
+	stderr := errPipeWrite
 	state.stderrPipe = errPipeWrite
-	state.stdout = stdout
-	state.stderr = stderr
+
+	stdio.RedirectStdoutStderr(stdout, stderr)
+
+	state.stdout = &old_stdout
+	state.stderr = &old_stderr
 
 	fmt.Fprintln(old_stdout, "Starting Log Scanners...")
 	go func() {
@@ -220,7 +224,7 @@ func CreateAppState(stdout, stderr *io.Writer, btrfs_callbacks *[]btrfs.SendProg
 	return state
 }
 
-func transferRateAndETA(sent, total uint64, elapsed time.Duration) (string, string) {
+func TransferRateAndETA(sent, total uint64, elapsed time.Duration) (string, string) {
 	if elapsed <= 0 {
 		return "--", "--"
 	}
@@ -393,10 +397,8 @@ func (state *TuiAppState) IsStopped() bool {
 }
 
 func DoTuiTest() {
-	var stdout io.Writer = bufio.NewWriterSize(os.Stdout, 512)
-	var stderr io.Writer = bufio.NewWriterSize(os.Stderr, 128)
 	scall := make([]btrfs.SendProgressCallback, 0, 2)
-	tui := CreateAppState(&stdout, &stderr, &scall)
+	tui := CreateAppState(&scall)
 	go tui.Loop()
 
 	ticker := time.NewTicker(250 * time.Millisecond) // 1 FPS updates

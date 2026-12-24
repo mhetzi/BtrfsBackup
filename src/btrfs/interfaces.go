@@ -1,6 +1,7 @@
 package btrfs
 
 import (
+	"mhetzi/btrfsBackup/config"
 	"time"
 )
 
@@ -31,7 +32,7 @@ type SnapshotTransfer struct {
 type TransferBackend interface {
 	GetSnapshots() ([]string, error)
 	TransferSnapshot(snap SnapshotTransfer) error
-	Clean(retain, retain_min string) (CleanedSnapshots, error)
+	Clean(retain, retain_min config.RetainString, keep string) (CleanedSnapshots, error)
 	EndSession() error
 	GetVersion() (uint32, error)
 }

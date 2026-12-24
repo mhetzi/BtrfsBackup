@@ -3,6 +3,7 @@ package btrfs
 import (
 	"bufio"
 	"io"
+	"os"
 	"time"
 )
 
@@ -18,7 +19,8 @@ type ProgressReader struct {
 }
 
 func NewProgressReader(stream io.Reader, total uint64, progress ProgressReaderCallback) *ProgressReader {
-	reader := bufio.NewReader(stream)
+	pagesize := os.Getpagesize()
+	reader := bufio.NewReaderSize(stream, pagesize*2)
 	return &ProgressReader{
 		reader:   reader,
 		total:    total,

@@ -3,10 +3,18 @@ package btrfs
 import (
 	"bufio"
 	"fmt"
+	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
+	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/report"
+	"mhetzi/btrfsBackup/retention"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -170,7 +178,7 @@ func LsSnapshots(path string) (entries []string, err error) {
 	return
 }
 
-func GetIncompleteSnapshots(targetPath string) (paths []string, err error) {
+func GetIncompleteSnapshots(targetPath string, stdout io.Writer) (paths []string, err error) {
 	paths = make([]string, 0)
 	err = nil
 
@@ -182,9 +190,273 @@ func GetIncompleteSnapshots(targetPath string) (paths []string, err error) {
 		if info.ReceivedUUID == "" || info.ReceivedUUID == "-" || !strings.Contains(info.Flags, "readonly") {
 			real_path := path.Join(targetPath, info.Name)
 			paths = append(paths, real_path)
+			if stdout != nil {
+				fmt.Fprintf(stdout, "Incomplete snapshot found: %s\n", real_path)
+				fmt.Fprintf(stdout, "btrfsinfo: %v\n\n", info)
+			}
 		}
 	}
 	return
+}
+
+func CleanTargetSnapshots(targetPath string, retain config.RetainString, minimum config.RetainString, hostSpawn bool, prefix string, keep string) (deleted []string, err error) {
+	rules, err := retention.ParseRetention(retain)
+	if err != nil {
+		return nil, fmt.Errorf("parse target retention: %w", err)
+	}
+	minimumAge, err := retention.ParseMinimumAge(minimum)
+	if err != nil {
+		return nil, fmt.Errorf("parse minimum target age: %w", err)
+	}
+	entries, err := os.ReadDir(targetPath)
+	if err != nil {
+		return nil, fmt.Errorf("read target snapshot directory %q: %w", targetPath, err)
+	}
+	snapshots := make([]SnapshotEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if entry.Name() == path.Base(keep) {
+			stdout := stdio.GetStdout()
+			fmt.Fprintf(stdout, "CleanTargetSnapshots(): ignoring \"%s\".", keep)
+			continue
+		}
+		created, ok := retention.ParseSnapshotName(entry.Name(), prefix)
+		if ok {
+			snapshots = append(snapshots, SnapshotEntry{
+				Path:    filepath.Join(targetPath, entry.Name()),
+				Created: created,
+			})
+		}
+	}
+	todo := SnapshotsToDelete(snapshots, rules, time.Now(), minimumAge)
+	err = DeleteSnapshots(hostSpawn, todo)
+	return todo, nil
+}
+
+func DeleteSnapshots(hostSpawn bool, snapshots []string) error {
+	stderr := stdio.GetStderr()
+
+	if len(snapshots) > 0 {
+
+		var command *exec.Cmd
+		if hostSpawn {
+			args := append([]string{"host-spawn", "-no-pty", "btrfs", "subvolume", "delete"}, snapshots...)
+			command = exec.Command(args[0], args[1:]...)
+		} else {
+			args := append([]string{"btrfs", "subvolume", "delete"}, snapshots...)
+			command = exec.Command(args[0], args[1:]...)
+		}
+		command.Stderr = stderr
+		if err := command.Run(); err != nil {
+			return fmt.Errorf("delete snapshot %q: %w\n", snapshots, err)
+		}
+		return nil
+	}
+	return nil
+}
+
+func CleanOldSnaps(cfg *config.Config, volume config.Volume, updateSnapshotName func(string) bool, end_report *report.Report) error {
+	stderr := stdio.GetStderr()
+	stdout := stdio.GetStdout()
+	fmt.Fprintf(stdout, "CleanOldSnaps(): \n")
+
+	rs, rsm := cfg.GetRetainForVolume(volume)
+
+	rules, err := retention.ParseRetention(rs)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(volume.SnapshotDir)
+	if err != nil {
+		return fmt.Errorf("read snapshot directory %q: %w", volume.SnapshotDir, err)
+	}
+
+	if !updateSnapshotName(fmt.Sprintf("Cleaning Old Snapshots for :%s", volume.SubvolPath)) {
+		fmt.Fprintf(stdout, "Cleaning snapshots for: %s\n", volume.SubvolPath)
+	}
+
+	now := time.Now()
+	snapshots := make([]SnapshotEntry, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		created, ok := retention.ParseSnapshotName(entry.Name(), filepath.Base(volume.SubvolPath))
+		if !ok {
+			continue
+		}
+		snapshots = append(snapshots, SnapshotEntry{
+			Path:    filepath.Join(volume.SnapshotDir, entry.Name()),
+			Created: created,
+		})
+	}
+	minimumAge, err := retention.ParseMinimumAge(rsm)
+	if err != nil {
+		return fmt.Errorf("parse minimum snapshot age: %w", err)
+	}
+	pathsToDelete := SnapshotsToDelete(snapshots, rules, now, minimumAge)
+
+	if len(pathsToDelete) > 0 {
+
+		args := []string{"subvolume", "delete", "-c"}
+		args = append(args, pathsToDelete...)
+
+		fmt.Fprintf(stdout, "Running cleaner cmd: %v", args)
+
+		command := exec.Command("btrfs", args...)
+		command.Stderr = stderr
+		if err := command.Run(); err != nil {
+			return fmt.Errorf("delete snapshot %q: %w", pathsToDelete, err)
+		}
+		if end_report != nil {
+			end_report.Deleted[volume.SubvolPath] = append(end_report.Deleted[volume.SubvolPath], pathsToDelete...)
+		}
+	}
+
+	fmt.Fprintf(stdout, "Cleaning %v up.\n", pathsToDelete)
+
+	for _, path := range pathsToDelete {
+		if err := RemoveSnapshotSizeCache(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func RemoveSnapshotSizeCache(snapshot string) error {
+	cachePath := snapshot + ".size"
+	if err := os.Remove(cachePath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("delete snapshot size cache %q: %w", cachePath, err)
+	}
+	return nil
+}
+
+func LatestSnapshotFromStrings(paths []string, exclude string, snapshotPrefix string) string {
+	var latest SnapshotEntry
+
+	for _, entry := range paths {
+		if entry == exclude {
+			continue
+		}
+		created, ok := retention.ParseSnapshotName(entry, snapshotPrefix)
+		if !ok || (latest.Path != "" && !created.After(latest.Created)) {
+			continue
+		}
+		latest = SnapshotEntry{Path: entry, Created: created}
+	}
+	return latest.Path
+}
+
+func SortSnapshotListByNewest(snaps []string, prefix string) (sorted []SnapshotEntry) {
+
+	for _, entry := range snaps {
+		created, ok := retention.ParseSnapshotName(entry, prefix)
+		if !ok {
+			continue
+		}
+		nse := SnapshotEntry{Path: entry, Created: created}
+		sorted = append(sorted, nse)
+	}
+	slices.SortFunc(sorted, func(a, e SnapshotEntry) int {
+		return a.Created.Compare(e.Created)
+	})
+	slices.Reverse(sorted)
+	return
+}
+
+func CompareSnapshotEntry(snaps []SnapshotEntry, toSearch SnapshotEntry) (found *SnapshotEntry) {
+	for _, snap := range snaps {
+		if snap.Created.Compare(toSearch.Created) == 0 {
+			return &snap
+		}
+	}
+	return nil
+}
+
+func FindCommonLatestSnapshot(snap, target []string, prefix string) *SnapshotEntry {
+	sorted_snap := SortSnapshotListByNewest(snap, prefix)
+	sorted_target := SortSnapshotListByNewest(target, prefix)
+
+	for _, te := range sorted_target {
+		if found := CompareSnapshotEntry(sorted_snap, te); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func LatestSnapshotFromDir(snapshotDir, exclude string, snapshotPrefix string) (string, error) {
+	entries, err := os.ReadDir(snapshotDir)
+	if err != nil {
+		return "", fmt.Errorf("read snapshot directory %q: %w", snapshotDir, err)
+	}
+	var latest SnapshotEntry
+	for _, entry := range entries {
+		path := filepath.Join(snapshotDir, entry.Name())
+		if !entry.IsDir() || path == exclude {
+			continue
+		}
+		created, ok := retention.ParseSnapshotName(entry.Name(), snapshotPrefix)
+		if !ok || (latest.Path != "" && !created.After(latest.Created)) {
+			continue
+		}
+		latest = SnapshotEntry{Path: path, Created: created}
+	}
+	return latest.Path, nil
+}
+
+func SnapshotsToDelete(snapshots []SnapshotEntry, rules map[byte]int, now time.Time, minimumAge ...time.Duration) []string {
+	sort.Slice(snapshots, func(left, right int) bool {
+		return snapshots[left].Created.After(snapshots[right].Created)
+	})
+	kept := make(map[byte]int)
+	var paths []string
+	for _, snapshot := range snapshots {
+		stdio.ErrPrintf("Testing %s for cleanup\n", snapshot.Path)
+		if len(minimumAge) > 0 && now.Sub(snapshot.Created) < minimumAge[0] {
+			continue
+		}
+		unit := retention.SnapshotAgeUnit(now.Sub(snapshot.Created))
+		limit, configured := rules[unit]
+		if !configured {
+			limit = 1
+		}
+		stdio.OutPrintf("configured: %v unit: %v count: %d limit %d\n", configured, unit, kept[unit], limit)
+		if kept[unit] < limit {
+			kept[unit]++
+			continue
+		}
+		stdio.ErrPrintf("Snapshot %s outside of Rules. Add to cleanlist...\n", snapshot.Path)
+		paths = append(paths, snapshot.Path)
+	}
+	stdio.ErrPrintf("Rules %v | Kept: %v\n", rules, kept)
+	return paths
+}
+func VolumeSnapshots(volume config.Volume) ([]SnapshotEntry, error) {
+	entries, err := os.ReadDir(volume.SnapshotDir)
+	if err != nil {
+		return nil, fmt.Errorf("read snapshot directory %q: %w", volume.SnapshotDir, err)
+	}
+	snapshots := make([]SnapshotEntry, 0, len(entries))
+	prefix := filepath.Base(volume.SubvolPath)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		created, ok := retention.ParseSnapshotName(entry.Name(), prefix)
+		if ok {
+			snapshots = append(snapshots, SnapshotEntry{
+				Path:    filepath.Join(volume.SnapshotDir, entry.Name()),
+				Created: created,
+			})
+		}
+	}
+	sort.Slice(snapshots, func(left, right int) bool {
+		return snapshots[left].Created.Before(snapshots[right].Created)
+	})
+	return snapshots, nil
 }
 
 func parseTimePtr(s string) (*time.Time, error) {

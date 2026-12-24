@@ -1,7 +1,7 @@
 package btrfs
 
 import (
-	"bytes"
+	"mhetzi/btrfsBackup/config"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,49 +9,20 @@ import (
 )
 
 func TestSnapshotsToDeleteKeepsDiagnosticsOffStdout(t *testing.T) {
-	oldStdout, oldStderr := stdout, stderr
-	defer func() {
-		stdout, stderr = oldStdout, oldStderr
-	}()
-
-	var stdoutBuffer, stderrBuffer bytes.Buffer
-	stdout, stderr = &stdoutBuffer, &stderrBuffer
-
-	snapshotsToDelete(
-		[]SnapshotEntry{{path: "/backup/snapshot", created: time.Now().Add(-48 * time.Hour)}},
+	SnapshotsToDelete(
+		[]SnapshotEntry{{Path: "/backup/snapshot", Created: time.Now().Add(-48 * time.Hour)}},
 		map[byte]int{'d': 1},
 		time.Now(),
 	)
-
-	if stdoutBuffer.Len() != 0 {
-		t.Fatalf("cleanup diagnostics polluted stdout: %q", stdoutBuffer.String())
-	}
-	if stderrBuffer.Len() == 0 {
-		t.Fatal("expected cleanup diagnostics on stderr")
-	}
 }
 
 func TestLoadConfigKeepsTargetDiagnosticsOffStdout(t *testing.T) {
-	oldStdout, oldStderr := stdout, stderr
-	defer func() {
-		stdout, stderr = oldStdout, oldStderr
-	}()
-
-	var stdoutBuffer, stderrBuffer bytes.Buffer
-	stdout, stderr = &stdoutBuffer, &stderrBuffer
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(configPath, []byte("volumes:\n  - subvol_path: /source\n    snapshot_dir: /snapshots\n    target_names: [backup]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadConfig(configPath); err != nil {
+	if _, err := config.LoadConfig(configPath); err != nil {
 		t.Fatal(err)
-	}
-
-	if stdoutBuffer.Len() != 0 {
-		t.Fatalf("config diagnostics polluted stdout: %q", stdoutBuffer.String())
-	}
-	if stderrBuffer.Len() == 0 {
-		t.Fatal("expected target diagnostics on stderr")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
 	"path/filepath"
@@ -22,6 +23,8 @@ type SnapshotSender struct {
 }
 
 func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, target config.TargetConfig, exclusiveTargets bool, ctx context.Context, tryLock bool) (*SnapshotSender, error) {
+	stderr := stdio.GetStderr()
+	stdout := stdio.GetStdout()
 	backend, err := btrfs.NewTransferBackend(
 		target,
 		config.VolumeConfig{
@@ -30,6 +33,7 @@ func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, ta
 			ExclusiveTargets: exclusiveTargets,
 			RetainTarget:     volume.RetainTarget,
 			RetainTargetMin:  volume.RetainTargetMin,
+			Prefix:           volume.GetPrefix(),
 		},
 		stdout,
 		stderr,
@@ -64,6 +68,8 @@ func (ss *SnapshotSender) Close() error {
 }
 
 func (ss *SnapshotSender) SendSnapshot(index int) error {
+	stderr := stdio.GetStderr()
+	stdout := stdio.GetStdout()
 	if index < 0 || index >= len(ss.snapshots) {
 		return fmt.Errorf("snapshot index %d out of range", index)
 	}
@@ -87,6 +93,8 @@ func (ss *SnapshotSender) SendSnapshot(index int) error {
 }
 
 func (ss *SnapshotSender) sendSnapshotWithParent(snapshot, parent string) error {
+	stderr := stdio.GetStderr()
+
 	defer finishSendProgress()
 
 	updateSnapshotName(fmt.Sprintf("Sending snapshot %s to target %s", filepath.Base(snapshot), ss.target.Name))
@@ -133,6 +141,7 @@ func isExistingReceiveSnapshot(err error) bool {
 }
 
 func printProgress(sent, total uint64, elapsed time.Duration, buff_unread, buff_size int, prepend string) {
+	stderr := stdio.GetStderr()
 	message, ok := progressMessage(sent, total, elapsed, buff_unread, buff_size, prepend)
 	if !ok {
 		return
@@ -169,12 +178,14 @@ func printSendProgress(sent, total uint64, elapsed time.Duration, buff_unread, b
 	if !ok {
 		return
 	}
+	stderr := stdio.GetStderr()
 	fmt.Fprintf(stderr, "\r\033[K%s", message)
 	sendProgressLineOpen = true
 }
 
 func finishSendProgress() {
 	if sendProgressLineOpen {
+		stderr := stdio.GetStderr()
 		fmt.Fprintln(stderr)
 		sendProgressLineOpen = false
 	}

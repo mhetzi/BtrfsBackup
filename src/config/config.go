@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
-	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/sysd"
 	"os"
+	"path"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -82,6 +84,19 @@ type Volume struct {
 	LastPushedSnapshot map[string]string `yaml:"last_transfered_snap"`
 }
 
+func (v *Volume) GetPrefix() string {
+	base := path.Base(v.SubvolPath)
+	return base
+}
+
+func (v *Volume) GetLastPushedSnapshot(t TargetConfig) string {
+	data, ok := v.LastPushedSnapshot[t.Name]
+	if !ok {
+		return ""
+	}
+	return data
+}
+
 // VolumeConfig holds volume-specific configuration needed for transfers
 type VolumeConfig struct {
 	CompressStream   bool
@@ -89,6 +104,7 @@ type VolumeConfig struct {
 	ExclusiveTargets bool
 	RetainTarget     RetainString
 	RetainTargetMin  RetainString
+	Prefix           string
 }
 
 type Config struct {
@@ -108,6 +124,65 @@ type Config struct {
 	Receiver       *ReceiveConfig           `yaml:"receiver,omitempty"`
 	SystemdUnits   []sysd.SystemdUnitConfig `yaml:"systemd_units,omitempty"`
 	SaveReportPath string                   `yaml:"save_report_path,omitempty"`
+}
+
+func (c *Config) GetTarget(name string) (target *TargetConfig) {
+	target = nil
+	for _, t := range c.Targets {
+		if t.Name == name {
+			target = &t
+			break
+		}
+	}
+	return
+}
+
+func (c *Config) GetTargets(names []string) (targets []TargetConfig, found bool) {
+	found = false
+	targets = make([]TargetConfig, 0, 2)
+
+	for _, target := range c.Targets {
+		if !slices.Contains(names, target.Name) {
+			continue
+		}
+		targets = append(targets, target)
+		found = true
+	}
+	return
+}
+
+func (c *Config) GetRetainForVolume(vol Volume) (retainSnaps, retainSnapsMin RetainString) {
+	if vol.RetainSnaps != "" {
+		retainSnaps = vol.RetainSnaps
+	} else {
+		retainSnaps = c.RetainSnaps
+	}
+	if vol.RetainSnapsMin != "" {
+		retainSnapsMin = vol.RetainSnapsMin
+	} else {
+		retainSnapsMin = c.RetainSnapsMin
+	}
+	return retainSnaps, retainSnapsMin
+}
+
+func (c *Config) GetRetainTargetForVolume(vol Volume, targetName string) (retainTarget, retainTargetMin RetainString) {
+	target := c.GetTarget(targetName)
+	if target != nil && target.RetainTarget != "" {
+		retainTarget = target.RetainTarget
+	} else if vol.RetainTarget != "" {
+		retainTarget = vol.RetainTarget
+	} else {
+		retainTarget = c.RetainTarget
+	}
+
+	if target != nil && target.RetainTargetMin != "" {
+		retainTargetMin = target.RetainTargetMin
+	} else if vol.RetainTargetMin != "" {
+		retainTargetMin = vol.RetainTargetMin
+	} else {
+		retainTargetMin = c.RetainTargetMin
+	}
+	return retainTarget, retainTargetMin
 }
 
 func (c *Config) ExclusiveTargets() bool {
@@ -134,11 +209,7 @@ func (c *Config) SaveConfig() (err error) {
 
 // LoadConfig loads a YAML configuration and applies global defaults to volumes
 // where the corresponding volume setting was omitted.
-func LoadConfig(filename string, stderr io.Writer) (*Config, error) {
-	if stderr == nil {
-		stderr = os.Stderr
-	}
-
+func LoadConfig(filename string) (*Config, error) {
 	file, err := os.Open(filename)
 	if err != nil {
 		return nil, fmt.Errorf("open config %q: %w", filename, err)
@@ -176,10 +247,10 @@ func LoadConfig(filename string, stderr io.Writer) (*Config, error) {
 			LastPushedSnapshot: make(map[string]string, 1),
 		}
 		if volume.TargetName != nil {
-			fmt.Fprintf(stderr, "Parsed Targetname: %s\n", *volume.TargetName)
+			stdio.ErrPrintf("Parsed Targetname: %s\n", *volume.TargetName)
 			config.Volumes[index].TargetNames = []string{*volume.TargetName}
 		} else if volume.TargetNames != nil {
-			fmt.Fprintf(stderr, "Parsed Targetnames: %s\n", *volume.TargetNames)
+			stdio.ErrPrintf("Parsed Targetnames: %s\n", *volume.TargetNames)
 			config.Volumes[index].TargetNames = *volume.TargetNames
 		}
 		if volume.CompressStream != nil {

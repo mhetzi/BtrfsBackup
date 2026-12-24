@@ -7,9 +7,10 @@ import (
 	"net"
 	"time"
 
+	"mhetzi/btrfsBackup/btrfs"
+
 	ui "github.com/metaspartan/gotui/v5"
 	"github.com/metaspartan/gotui/v5/widgets"
-	"mhetzi/btrfsBackup/btrfs"
 )
 
 type monitorUpdate struct {
@@ -40,6 +41,8 @@ func RunMonitor(socketPath string) error {
 
 	rateText := widgets.NewParagraph()
 	rateText.Text = "Rate: -- | ETA: -- | Buffered: 0 B / 0 B"
+	rateText.Border = true
+	rateText.Title = "Transfer Stats"
 
 	progressBar := widgets.NewLineGauge()
 	progressBar.Percent = 0
@@ -55,7 +58,7 @@ func RunMonitor(socketPath string) error {
 	flex.AddItem(status, 3, 0, false)
 	flex.AddItem(progressText, 3, 0, false)
 	flex.AddItem(progressBar, 3, 0, false)
-	flex.AddItem(rateText, 2, 0, false)
+	flex.AddItem(rateText, 3, 0, false)
 	flex.AddItem(logList, 0, 1, false)
 	width, height := ui.TerminalDimensions()
 	flex.SetRect(0, 0, width, height)
@@ -97,7 +100,7 @@ func RunMonitor(socketPath string) error {
 					formatTotal(msg.TotalBytes),
 					msg.ElapsedTime.Round(time.Second),
 				)
-				rate, eta := transferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
+				rate, eta := TransferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
 				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, btrfs.FormatBytes(msg.BuffUnread), btrfs.FormatBytes(msg.BuffSize))
 				progressBar.Title = msg.SnapshotMessage
 				progressBar.Percent = progressPercent(msg.SentBytes, msg.TotalBytes)
@@ -133,7 +136,7 @@ func RunMonitor(socketPath string) error {
 					formatTotal(msg.TotalBytes),
 					msg.ElapsedTime.Round(time.Second),
 				)
-				rate, eta := transferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
+				rate, eta := TransferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
 				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, btrfs.FormatBytes(msg.BuffUnread), btrfs.FormatBytes(msg.BuffSize))
 				progressBar.Percent = progressPercent(msg.SentBytes, msg.TotalBytes)
 			case "done":

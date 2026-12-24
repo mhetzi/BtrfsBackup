@@ -180,11 +180,11 @@ func TestParseSnapshotModes(t *testing.T) {
 }
 
 func TestReceiveStreamReadsEnvelopeBeforeBtrfsStream(t *testing.T) {
-	metadata, err := json.Marshal(ReceiveMetadata{Version: 1, Snapshot: "home.snap", TargetPath: "/backup/btrfs"})
+	metadata, err := json.Marshal(btrfs.ReceiveMetadata{Version: 1, Snapshot: "home.snap", TargetPath: "/backup/btrfs"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope := bytes.NewBufferString(receiveEnvelopeMagic)
+	envelope := bytes.NewBufferString(btrfs.receiveEnvelopeMagic)
 	if err := binary.Write(envelope, binary.LittleEndian, uint32(len(metadata))); err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestBtrfsTestStreamFixtures(t *testing.T) {
 }
 
 func TestParseRetention(t *testing.T) {
-	rules, err := parseRetention("1y 2m 4w 7d 2h")
+	rules, err := ParseRetention("1y 2m 4w 7d 2h")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,11 +391,11 @@ func TestParseRetention(t *testing.T) {
 }
 
 func TestParseMinimumAge(t *testing.T) {
-	age, err := parseMinimumAge("2d")
+	age, err := ParseMinimumAge("2d")
 	if err != nil || age != 48*time.Hour {
 		t.Fatalf("age = %s, err = %v; want 48h", age, err)
 	}
-	if _, err := parseMinimumAge("2d 1w"); err == nil {
+	if _, err := ParseMinimumAge("2d 1w"); err == nil {
 		t.Fatal("expected multiple minimum durations to be rejected")
 	}
 }
@@ -403,7 +403,7 @@ func TestParseMinimumAge(t *testing.T) {
 func TestSnapshotsToDeleteRespectsMinimumAge(t *testing.T) {
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	snapshots := []snapshotEntry{{path: "/snap/recent", created: now.Add(-time.Hour)}}
-	paths := snapshotsToDelete(snapshots, map[byte]int{'h': 0}, now, 2*24*time.Hour)
+	paths := SnapshotsToDelete(snapshots, map[byte]int{'h': 0}, now, 2*24*time.Hour)
 	if len(paths) != 0 {
 		t.Fatalf("paths to delete = %#v, want no paths", paths)
 	}
@@ -418,7 +418,7 @@ func TestSnapshotsToDeleteKeepsNewestPerAgeUnit(t *testing.T) {
 		{path: "/snap/d-old", created: now.Add(-6 * 24 * time.Hour)},
 		{path: "/snap/d-new", created: now.Add(-2 * 24 * time.Hour)},
 	}
-	paths := snapshotsToDelete(snapshots, map[byte]int{'h': 1, 'd': 1}, now)
+	paths := SnapshotsToDelete(snapshots, map[byte]int{'h': 1, 'd': 1}, now)
 	if len(paths) != 3 {
 		t.Fatalf("paths to delete = %#v, want 3 paths", paths)
 	}
@@ -446,7 +446,7 @@ func TestLatestSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	latest, err := latestSnapshot(dir, "")
+	latest, err := LatestSnapshot(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestLatestSnapshotFiltersVolumePrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	latest, err := latestSnapshot(dir, "", "home")
+	latest, err := LatestSnapshot(dir, "", "home")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,13 +483,13 @@ func TestRemoveSnapshotSizeCache(t *testing.T) {
 	if err := os.WriteFile(cachePath, []byte("1.0 MB\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeSnapshotSizeCache(snapshot); err != nil {
+	if err := RemoveSnapshotSizeCache(snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Fatalf("size cache still exists, stat error = %v", err)
 	}
-	if err := removeSnapshotSizeCache(snapshot); err != nil {
+	if err := RemoveSnapshotSizeCache(snapshot); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mhetzi/btrfsBackup/btrfs"
+	"mhetzi/btrfsBackup/config"
 	"net"
 	"os"
 	"path/filepath"
@@ -125,14 +127,14 @@ func TestLocalBackendCleansTargetSnapshots(t *testing.T) {
 	t.Setenv("BTRFS_DELETE_LOG", deletedLog)
 
 	backend := NewLocalBackend(
-		TargetConfig{Path: targetDir},
-		VolumeConfig{},
+		config.TargetConfig{Path: targetDir},
+		config.VolumeConfig{},
 		&bytes.Buffer{},
 		&bytes.Buffer{},
 		context.Background(),
-		TransferCallbacks{},
+		btrfs.TransferCallbacks{},
 	)
-	result, err := backend.Clean("1h", "", true)
+	result, err := backend.Clean("1h", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +158,7 @@ func TestAcquireTargetLockWaitsAndHonorsCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
-	if unlock, err := acquireTargetLock(ctx, lockPath); err == nil {
+	if unlock, err := acquireTargetLock(ctx, lockPath, false); err == nil {
 		if unlock != nil {
 			_ = unlock()
 		}
@@ -168,8 +170,8 @@ func TestAcquireTargetLockWaitsAndHonorsCancellation(t *testing.T) {
 
 func TestNewTransferBackendRejectsUnsupportedType(t *testing.T) {
 	_, err := NewTransferBackend(
-		TargetConfig{Path: t.TempDir(), Type: "https"},
-		VolumeConfig{},
+		config.TargetConfig{Path: t.TempDir(), Type: "https"},
+		config.VolumeConfig{},
 		&bytes.Buffer{},
 		&bytes.Buffer{},
 		context.Background(),
@@ -182,12 +184,13 @@ func TestNewTransferBackendRejectsUnsupportedType(t *testing.T) {
 
 func TestNewTransferBackendRejectsMissingSSHHost(t *testing.T) {
 	_, err := NewTransferBackend(
-		TargetConfig{Path: t.TempDir(), Type: TARGET_SSH, Username: "backup"},
-		VolumeConfig{},
+		config.TargetConfig{Path: t.TempDir(), Type: config.TARGET_SSH, Username: "backup"},
+		config.VolumeConfig{},
 		&bytes.Buffer{},
 		&bytes.Buffer{},
 		context.Background(),
 		TransferCallbacks{},
+		false,
 	)
 	if err == nil {
 		t.Fatal("expected SSH backend to require a host")
@@ -207,8 +210,8 @@ func TestSSHBackendEndSessionWaitsForStderrCopy(t *testing.T) {
 	var stdout io.Writer = stdoutBuffer
 	var stderr io.Writer = stderrBuffer
 	backend, err := NewSSHBackend(
-		TargetConfig{Username: "backup", Host: "test"},
-		VolumeConfig{},
+		config.TargetConfig{Username: "backup", Host: "test"},
+		config.VolumeConfig{},
 		&stdout,
 		&stderr,
 		context.Background(),

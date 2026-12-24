@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/sysd"
@@ -162,6 +163,7 @@ func (receiver *BtrfsReceive) cleanupPartial(hostSpawn bool) error {
 }
 
 func logReceiveError(err error) {
+	stderr := stdio.GetStderr()
 	if err == nil {
 		return
 	}
@@ -181,6 +183,7 @@ func logReceiveError(err error) {
 }
 
 func runReceiveMode(options CLIOptions, c *config.Config) error {
+	stderr := stdio.GetStderr()
 	if c != nil {
 		units, err := sysd.NewSystemdUnits(c.SystemdUnits)
 		if err != nil {
@@ -245,6 +248,7 @@ func writeResponseEnvelope(output io.Writer, metadata btrfs.FromReceiverMetadata
 }
 
 func writeErr(meta btrfs.FromReceiverMetadata, stream io.Writer, err error, close bool) {
+	stderr := stdio.GetStderr()
 	meta.SetErr(err, close)
 	if responseErr := writeResponseEnvelope(stream, meta); responseErr != nil {
 		fmt.Fprintf(stderr, "write receive error response: %v\n", responseErr)
@@ -266,6 +270,8 @@ func rejectReceiveProtocolVersion(output io.Writer, requestVersion uint32) error
 }
 
 func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, cfg *config.Config) error {
+	stderr := stdio.GetStderr()
+	stdout := stdio.GetStdout()
 	errfile, logErr := os.OpenFile("/tmp/btrfsBackup.info.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0644)
 	if logErr != nil {
 		fmt.Fprintf(stderr, "open receive log: %v\n", logErr)
@@ -594,7 +600,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			snaps, err := btrfs.GetIncompleteSnapshots(target.Path)
+			snaps, err := btrfs.GetIncompleteSnapshots(target.Path, stderr)
 			if err != nil {
 				logf("getIncompleteSnapshots: %v\n", err)
 				logReceiveError(err)
@@ -622,7 +628,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			del, err := cleanTargetSnapshots(target.Path, metadata.RetainTarget, metadata.RetainTargetMin, hostSpawn)
+			del, err := btrfs.CleanTargetSnapshots(target.Path, metadata.RetainTarget, metadata.RetainTargetMin, hostSpawn, metadata.VolPrefix, "")
 			res.Cleaned = del
 			if err != nil {
 				writeErr(res, stdout, err, true)
@@ -705,6 +711,7 @@ func receivedSnapshotPath(targetPath, snapshotName string) (string, error) {
 }
 
 func deleteSubvolume(snapshotPath string, hostSpawn bool) error {
+	stderr := stdio.GetStderr()
 	var command *exec.Cmd
 	if hostSpawn {
 		command = exec.Command("host-spawn", "-no-pty", "btrfs", "subvolume", "delete", snapshotPath)
@@ -753,6 +760,7 @@ func getMetadata(input *bufio.Reader) (*btrfs.ToReceiverMetadata, error) {
 }
 
 func getFlock(c *config.Config, target *config.TargetConfig) (lock *flock.Flock, err error) {
+	stderr := stdio.GetStderr()
 	lock = nil
 	err = nil
 	if target == nil {

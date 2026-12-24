@@ -47,6 +47,7 @@ type ToReceiverMetadata struct {
 	ToDelete        string              `json:"delete_subvol,omitempty"`
 	BenchmarkStart  bool                `json:"benchmark_start,omitempty"`
 	GetVersion      bool                `json:"get_version,omitempty"`
+	VolPrefix       string              `json:"prefix,omitempty"`
 }
 
 type FromReceiverMetadata struct {
@@ -470,7 +471,7 @@ func (sb *SSHBackend) DeleteSnapshot(snap []string) {
 }
 
 // Clean removes old snapshots based on retention policies
-func (sb *SSHBackend) Clean(retain, retain_min string) (CleanedSnapshots, error) {
+func (sb *SSHBackend) Clean(retain, retain_min config.RetainString, _ string) (CleanedSnapshots, error) {
 	if sb.callbacks.CurrentAction != nil {
 		sb.callbacks.CurrentAction(fmt.Sprintf("Cleaning target %s", sb.target.Name))
 	}
@@ -479,8 +480,9 @@ func (sb *SSHBackend) Clean(retain, retain_min string) (CleanedSnapshots, error)
 		Version:         PROTO_VER,
 		TargetPath:      sb.target.Path,
 		CleanupTarget:   true,
-		RetainTarget:    config.RetainString(retain),
-		RetainTargetMin: config.RetainString(retain_min),
+		RetainTarget:    retain,
+		RetainTargetMin: retain_min,
+		VolPrefix:       sb.volume.Prefix,
 	}
 	err := sb.writeReceiveEnvelope(meta)
 	if err != nil {
