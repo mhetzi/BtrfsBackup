@@ -11,6 +11,7 @@ import (
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/filetransfer"
 	"mhetzi/btrfsBackup/sysd"
 	"os"
 	"os/exec"
@@ -293,11 +294,9 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 	stream := bufio.NewReader(os.Stdin)
 	var receiver *BtrfsReceive
 	var targetLock *flock.Flock
-	var benchmarkExpected, benchmarkReceived uint64
-	var binaryTransferReceived uint64
-	benchmarkActive := false
-	binaryTransferActive := false
-	var expectedFrameSequence uint64
+
+	var binaryReceiver *filetransfer.BinaryReceiver = nil
+
 	defer func() {
 		if receiver != nil {
 			if err := receiver.Abort(hostSpawn); err != nil {
@@ -315,136 +314,12 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			ReceiveWritten: 0,
 		}
 
-		if binaryTransferActive {
-			frame, err := btrfs.ReadTransferFrame(stream)
+		if binaryReceiver != nil {
+			var err error
+			res.FrameSequence, res.ReceiveWritten, res.TransferDone, res.TransferBytes, err = binaryReceiver.Process()
 			if err != nil {
-				if receiver != nil {
-					if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
-						err = errors.Join(err, fmt.Errorf("abort incomplete receive: %w", abortErr))
-					}
-					receiver = nil
-				}
-				if targetLock != nil {
-					_ = targetLock.Unlock()
-					targetLock = nil
-				}
-				transferErr := fmt.Errorf("binary transfer ended without a valid end frame: %w", err)
-				writeErr(res, stdout, transferErr, true)
-				return transferErr
-			}
-			res.FrameSequence = frame.Sequence
-			if frame.Sequence != expectedFrameSequence {
-				transferErr := fmt.Errorf(
-					"unexpected transfer frame sequence %d, expected %d",
-					frame.Sequence,
-					expectedFrameSequence,
-				)
-				if receiver != nil {
-					if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
-						transferErr = errors.Join(transferErr, fmt.Errorf("abort incomplete receive: %w", abortErr))
-					}
-					receiver = nil
-				}
-				if targetLock != nil {
-					_ = targetLock.Unlock()
-					targetLock = nil
-				}
-				writeErr(res, stdout, transferErr, true)
-				return transferErr
-			}
-
-			switch frame.Type {
-			case btrfs.TransferFrameData:
-				if benchmarkActive {
-					if benchmarkReceived > benchmarkExpected ||
-						uint64(len(frame.Payload)) > benchmarkExpected-benchmarkReceived {
-						err = fmt.Errorf("benchmark data exceeds declared size %d", benchmarkExpected)
-					} else {
-						benchmarkReceived += uint64(len(frame.Payload))
-						binaryTransferReceived += uint64(len(frame.Payload))
-						res.ReceiveWritten = len(frame.Payload)
-					}
-				} else if receiver == nil {
-					err = fmt.Errorf("received binary data without an active snapshot receive")
-				} else if ^uint64(0)-binaryTransferReceived < uint64(len(frame.Payload)) {
-					err = fmt.Errorf("binary transfer byte count overflow")
-				} else {
-					var written int
-					written, err = receiver.streamPipeWrite.Write(frame.Payload)
-					res.ReceiveWritten = written
-					if err == nil && written != len(frame.Payload) {
-						err = io.ErrShortWrite
-					}
-					if err == nil {
-						binaryTransferReceived += uint64(written)
-					}
-				}
-				if err != nil {
-					if receiver != nil {
-						if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
-							err = errors.Join(err, fmt.Errorf("abort incomplete receive: %w", abortErr))
-						}
-						receiver = nil
-					}
-					if targetLock != nil {
-						_ = targetLock.Unlock()
-						targetLock = nil
-					}
-					transferErr := fmt.Errorf("process binary data frame %d: %w", frame.Sequence, err)
-					writeErr(res, stdout, transferErr, true)
-					return transferErr
-				}
-				if expectedFrameSequence == ^uint64(0) {
-					transferErr := fmt.Errorf("transfer frame sequence exhausted")
-					if receiver != nil {
-						if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
-							transferErr = errors.Join(transferErr, fmt.Errorf("abort incomplete receive: %w", abortErr))
-						}
-						receiver = nil
-					}
-					if targetLock != nil {
-						_ = targetLock.Unlock()
-						targetLock = nil
-					}
-					writeErr(res, stdout, transferErr, true)
-					return transferErr
-				}
-				expectedFrameSequence++
-			case btrfs.TransferFrameEnd:
-				var finishErr error
-				if benchmarkActive {
-					if benchmarkReceived != benchmarkExpected {
-						finishErr = fmt.Errorf(
-							"benchmark received %d bytes, expected %d",
-							benchmarkReceived,
-							benchmarkExpected,
-						)
-					}
-				} else if receiver == nil {
-					finishErr = fmt.Errorf("received transfer end without an active snapshot receive")
-				} else {
-					finishErr = receiver.Finish(hostSpawn)
-					receiver = nil
-				}
-				if targetLock != nil {
-					_ = targetLock.Unlock()
-					targetLock = nil
-				}
-				if finishErr != nil {
-					res.SetErr(finishErr, true)
-				} else {
-					res.TransferDone = true
-				}
-				res.TransferBytes = binaryTransferReceived
-				binaryTransferActive = false
-				benchmarkActive = false
-				if err := writeResponseEnvelope(stdout, res); err != nil {
-					return fmt.Errorf("write transfer completion response: %w", err)
-				}
-				if finishErr != nil {
-					return fmt.Errorf("finish binary transfer: %w", finishErr)
-				}
-				continue
+				writeErr(res, stdout, err, true)
+				logf("Error while Processing binaryFrame: %v", err)
 			}
 
 			if err := writeResponseEnvelope(stdout, res); err != nil {
@@ -486,13 +361,8 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			benchmarkExpected = metadata.SizeBytes
-			benchmarkReceived = 0
-			binaryTransferReceived = 0
-			benchmarkActive = true
-			binaryTransferActive = true
-			binaryTransferReceived = 0
-			expectedFrameSequence = 1
+			binaryReceiver = filetransfer.NewBinaryReceiver(stream, nil)
+			binaryReceiver.SetToBenchmark(metadata.SizeBytes)
 			if err := writeResponseEnvelope(stdout, res); err != nil {
 				return fmt.Errorf("write benchmark start response: %w", err)
 			}
@@ -579,9 +449,10 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				writeErr(res, stdout, err, true)
 				return err
 			}
-			binaryTransferActive = true
-			binaryTransferReceived = 0
-			expectedFrameSequence = 1
+
+			binaryReceiver = filetransfer.NewBinaryReceiver(stream, receiver.streamPipeWrite)
+			binaryReceiver.SetToTransfer()
+
 			if err := writeResponseEnvelope(stdout, res); err != nil {
 				return fmt.Errorf("write receive-start response: %w", err)
 			}

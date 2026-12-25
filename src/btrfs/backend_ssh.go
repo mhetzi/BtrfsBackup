@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/filetransfer"
 	"mhetzi/btrfsBackup/report"
 	"os"
 	"os/exec"
@@ -334,8 +335,8 @@ func readTransferChunk(reader io.Reader, buffer []byte) (int, bool, error) {
 }
 
 func (sb *SSHBackend) sendDataFrame(data []byte, sequence uint64) error {
-	if err := WriteTransferFrame(sb.ssh_in, TransferFrame{
-		Type:     TransferFrameData,
+	if err := filetransfer.WriteTransferFrame(sb.ssh_in, filetransfer.TransferFrame{
+		Type:     filetransfer.TransferFrameData,
 		Sequence: sequence,
 		Payload:  data,
 	}); err != nil {
@@ -358,8 +359,8 @@ func (sb *SSHBackend) sendDataFrame(data []byte, sequence uint64) error {
 }
 
 func (sb *SSHBackend) sendEndFrame(sequence, expectedBytes uint64) error {
-	if err := WriteTransferFrame(sb.ssh_in, TransferFrame{
-		Type:     TransferFrameEnd,
+	if err := filetransfer.WriteTransferFrame(sb.ssh_in, filetransfer.TransferFrame{
+		Type:     filetransfer.TransferFrameEnd,
 		Sequence: sequence,
 	}); err != nil {
 		return err

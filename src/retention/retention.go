@@ -123,7 +123,7 @@ func (r *Retention[T]) AddEntryToBracket(unit byte, entry T, pushed bool, age ti
 	brArray, hasUnit := r.bracket[unit]
 	if !hasUnit {
 		stdio.OutPrintf("AddEntryToBracket(%c, %v, %v): Dont have Unit!\n", unit, entry, pushed)
-		return false
+		return r.AddHigherEntry(unit, entry, age)
 	}
 
 	isFull := len(brArray.array) >= int(brArray.count)

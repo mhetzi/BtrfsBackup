@@ -10,7 +10,7 @@ import (
 	"mhetzi/btrfsBackup/anzeiger"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
-	filehistory "mhetzi/btrfsBackup/fileHistory"
+	"mhetzi/btrfsBackup/filehistory"
 	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/sysd"
 	"os"

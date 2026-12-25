@@ -1,4 +1,4 @@
-package btrfs
+package filetransfer
 
 import (
 	"bytes"
