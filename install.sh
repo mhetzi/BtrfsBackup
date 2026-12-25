@@ -40,11 +40,11 @@ else
 fi
 
 if [ ! -d /etc/btrfsbackup ]; then
-	printf 'Creating /etc/btrfsbackup...\n'
+	printf 'Creating /etc/btrfsBackup...\n'
 	if [ "$(id -u)" -eq 0 ]; then
-		mkdir -m 0755 /etc/btrfsbackup
+		mkdir -m 0755 /etc/btrfsBackup
 	else
-		sudo mkdir -m 0755 /etc/btrfsbackup
+		sudo mkdir -m 0755 /etc/btrfsBackup
 	fi
 fi
 
