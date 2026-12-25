@@ -325,6 +325,12 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			if err := writeResponseEnvelope(stdout, res); err != nil {
 				return fmt.Errorf("write transfer frame response: %w", err)
 			}
+			if res.TransferDone {
+				binaryReceiver = nil
+				if receiver != nil {
+					receiver.Finish(hostSpawn)
+				}
+			}
 			continue
 		}
 
