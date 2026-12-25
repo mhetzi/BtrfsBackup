@@ -2,19 +2,174 @@ package retention
 
 import (
 	"fmt"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/config"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-type retentionRule struct {
-	count int
-	unit  byte
+type RetentionRule map[byte]uint16
+
+type RetentionObject[T any] struct {
+	obj    T
+	pushed bool
+	age    time.Time
 }
 
-func ParseRetention(value config.RetainString) (map[byte]int, error) {
-	rules := make(map[byte]int)
+type RetentionEntry[Object any] struct {
+	unit  byte
+	array []RetentionObject[Object]
+	count uint16
+}
+
+type Retention[Object any] struct {
+	rule    RetentionRule
+	bracket map[byte]*RetentionEntry[Object]
+}
+
+func NewRetention[T any](rule RetentionRule) *Retention[T] {
+	br := make(map[byte]*RetentionEntry[T], len(rule))
+
+	for unit, count := range rule {
+		br[unit] = &RetentionEntry[T]{
+			unit:  unit,
+			array: make([]RetentionObject[T], 0, count+1),
+			count: uint16(count),
+		}
+	}
+
+	return &Retention[T]{
+		rule:    rule,
+		bracket: br,
+	}
+}
+
+func (r *Retention[Object]) PrintRetention() {
+	for unit, maxItems := range r.rule {
+		stdio.OutPrintf("===   Unit %c with allowed entries %2d  ===\n", unit, maxItems)
+		re, ok := r.bracket[unit]
+		if !ok {
+			stdio.ErrPrintf("| !!! No RetentionEntry found for unit !!!\n")
+			continue
+		}
+		for _, obj := range re.array {
+			stdio.OutPrintf("| Entry: %v, Pushed: %t\n", obj.obj, obj.pushed)
+		}
+		stdio.OutPrintf("=============================================\n")
+	}
+}
+
+func (r *Retention[T]) CheckDuplicate(unit byte, age time.Time) bool {
+	lastEntryIndex := len(r.bracket[unit].array) - 1
+
+	if lastEntryIndex < 1 {
+		return false
+	}
+
+	lastEntry := r.bracket[unit].array[lastEntryIndex]
+	lYear, lMonth, lDay := lastEntry.age.Date()
+	cYear, cMonth, cDay := age.Date()
+	_, cWeek := age.ISOWeek()
+	_, lWeek := lastEntry.age.ISOWeek()
+	switch unit {
+	case 'h':
+		break
+	case 'd':
+		if lYear == cYear && lMonth == cMonth && lDay == cDay {
+			return true
+		}
+	case 'w':
+		if cWeek == lWeek {
+			return true
+		}
+	case 'm':
+		if lYear == cYear && lMonth == cMonth {
+			return true
+		}
+	case 'y':
+		if lYear == cYear {
+			return true
+		}
+	default:
+		stdio.ErrPrintf("CheckDuplicate(%c, %v): Unknown unit!\n", unit, age)
+	}
+	return false
+}
+
+func (r *Retention[T]) AddHigherEntry(unit byte, obj T, age time.Time) bool {
+	var nextUnit byte = '-'
+	switch unit {
+	case 'h':
+		nextUnit = 'd'
+	case 'd':
+		nextUnit = 'w'
+	case 'w':
+		nextUnit = 'm'
+	case 'm':
+		nextUnit = 'y'
+	default:
+		stdio.OutPrintf("Cant push %v to higher unit as %c!\n", obj, unit)
+		return false
+	}
+	if nextUnit == '-' {
+		return false
+	}
+	return r.AddEntryToBracket(nextUnit, obj, true, age)
+}
+
+func (r *Retention[T]) AddEntryToBracket(unit byte, entry T, pushed bool, age time.Time) bool {
+	brArray, hasUnit := r.bracket[unit]
+	if !hasUnit {
+		stdio.OutPrintf("AddEntryToBracket(%c, %v, %v): Dont have Unit!\n", unit, entry, pushed)
+		return false
+	}
+
+	isFull := len(brArray.array) >= int(brArray.count)
+	isDuplicate := r.CheckDuplicate(unit, age)
+	if isDuplicate {
+		return false
+	}
+	if !isFull {
+		brArray.array = append(brArray.array, RetentionObject[T]{
+			obj:    entry,
+			pushed: pushed,
+			age:    age,
+		})
+		return true
+	}
+
+	hasPushed := false
+	iPushed := 0
+	for i, o := range brArray.array {
+		if o.pushed {
+			iPushed = i
+			hasPushed = true
+			break
+		}
+	}
+
+	if hasPushed {
+		brArray.array = slices.Delete(brArray.array, iPushed, iPushed+1)
+		brArray.array = append(brArray.array, RetentionObject[T]{
+			obj:    entry,
+			pushed: pushed,
+			age:    age,
+		})
+		return true
+	}
+
+	return r.AddHigherEntry(unit, entry, age)
+}
+
+func (r *Retention[T]) AddEntry(age time.Time, obj T) bool {
+	unit := SnapshotAgeUnit(time.Since(age))
+	return r.AddEntryToBracket(unit, obj, false, age)
+}
+
+func ParseRetention(value config.RetainString) (RetentionRule, error) {
+	rules := make(RetentionRule, 2)
 	for token := range strings.FieldsSeq(string(value)) {
 		if len(token) < 2 {
 			return nil, fmt.Errorf("invalid retention rule %q", token)
@@ -30,7 +185,7 @@ func ParseRetention(value config.RetainString) (map[byte]int, error) {
 		if _, exists := rules[unit]; exists {
 			return nil, fmt.Errorf("duplicate retention unit %q", unit)
 		}
-		rules[unit] = count
+		rules[unit] = uint16(count)
 	}
 	if len(rules) == 0 {
 		return nil, fmt.Errorf("retention rules are empty")

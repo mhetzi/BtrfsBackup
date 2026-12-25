@@ -423,31 +423,36 @@ func LatestSnapshotFromDir(snapshotDir, exclude string, snapshotPrefix string) (
 	return latest.Path, nil
 }
 
-func SnapshotsToDelete(snapshots []SnapshotEntry, rules map[byte]int, now time.Time, minimumAge ...time.Duration) []string {
+func SnapshotsToDelete(snapshots []SnapshotEntry, rules retention.RetentionRule, now time.Time, minimumAge ...time.Duration) []string {
 	sort.Slice(snapshots, func(left, right int) bool {
 		return snapshots[left].Created.After(snapshots[right].Created)
 	})
 	kept := make(map[byte]int)
 	var paths []string
+	r := retention.NewRetention[string](rules)
 	for _, snapshot := range snapshots {
 		stdio.ErrPrintf("Testing %s for cleanup\n", snapshot.Path)
-		if len(minimumAge) > 0 && now.Sub(snapshot.Created) < minimumAge[0] {
-			continue
-		}
-		unit := retention.SnapshotAgeUnit(now.Sub(snapshot.Created))
-		limit, configured := rules[unit]
-		if !configured {
-			limit = 1
-		}
-		stdio.OutPrintf("configured: %v unit: %v count: %d limit %d\n", configured, unit, kept[unit], limit)
-		if kept[unit] < limit {
-			kept[unit]++
+		//if len(minimumAge) > 0 && now.Sub(snapshot.Created) < minimumAge[0] {
+		//	continue
+		//}
+		//unit := retention.SnapshotAgeUnit(now.Sub(snapshot.Created))
+		//limit, configured := rules[unit]
+		//if !configured {
+		//	limit = 1
+		//}
+		//stdio.OutPrintf("configured: %v unit: %v count: %d limit %d\n", configured, unit, kept[unit], limit)
+		//if kept[unit] < limit {
+		//	kept[unit]++
+		//	continue
+		//}
+		if r.AddEntry(snapshot.Created, snapshot.Path) {
 			continue
 		}
 		stdio.ErrPrintf("Snapshot %s outside of Rules. Add to cleanlist...\n", snapshot.Path)
 		paths = append(paths, snapshot.Path)
 	}
 	stdio.ErrPrintf("Rules %v | Kept: %v\n", rules, kept)
+	r.PrintRetention()
 	return paths
 }
 func VolumeSnapshots(volume config.Volume) ([]SnapshotEntry, error) {
