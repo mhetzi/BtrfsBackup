@@ -771,6 +771,9 @@ func backupSnapshot(config *config.Config, volume *config.Volume, options CLIOpt
 			}
 
 			defer func() {
+				if sender == nil {
+					return
+				}
 				if err := sender.Close(); err != nil {
 					fmt.Fprintf(stderr, "close transfer backend for target %q: %v\n", target.Name, err)
 				}
@@ -807,7 +810,7 @@ func backupSnapshot(config *config.Config, volume *config.Volume, options CLIOpt
 						fmt.Fprintf(stderr, "Target %s:%s is locked by another process; skipping target %s\n", target.Host, target.Path, snapshot.Path)
 						break
 					}
-					fmt.Fprintf(stderr, "ERROR (%v): Target %s:%s allready has snapshot %s\n", err, target.Host, target.Path, snapshot.Path)
+					fmt.Fprintf(stderr, "ERROR Target: (%v)\n", err)
 					return err
 				} else {
 					volume.LastPushedSnapshot[target.Name] = snapshot.Path

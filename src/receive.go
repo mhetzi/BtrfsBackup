@@ -580,6 +580,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				return err
 			}
 			binaryTransferActive = true
+			binaryTransferReceived = 0
 			expectedFrameSequence = 1
 			if err := writeResponseEnvelope(stdout, res); err != nil {
 				return fmt.Errorf("write receive-start response: %w", err)

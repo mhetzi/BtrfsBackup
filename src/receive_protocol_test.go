@@ -157,6 +157,91 @@ func TestReceiveRequiresExplicitEndAndSuccessfulBtrfsExit(t *testing.T) {
 	}
 }
 
+func TestReceiveResetsByteCountBetweenSnapshots(t *testing.T) {
+	temp := t.TempDir()
+	targetPath := filepath.Join(temp, "target")
+	if err := os.Mkdir(targetPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(temp, "bin")
+	if err := os.Mkdir(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeBtrfs := filepath.Join(binDir, "btrfs")
+	script := "#!/bin/sh\n[ \"$1\" = receive ] || exit 2\ncat >/dev/null\nexit 0\n"
+	if err := os.WriteFile(fakeBtrfs, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	payloadOne := []byte("first-stream")
+	payloadTwo := []byte("second")
+	var input bytes.Buffer
+	firstSnapshot := "first-snapshot"
+	writeReceiveTestEnvelope(t, &input, btrfs.ToReceiverMetadata{
+		Version:    btrfs.PROTO_VER,
+		Snapshot:   &firstSnapshot,
+		TargetPath: targetPath,
+	})
+	if err := btrfs.WriteTransferFrame(&input, btrfs.TransferFrame{Type: btrfs.TransferFrameData, Sequence: 1, Payload: payloadOne}); err != nil {
+		t.Fatal(err)
+	}
+	if err := btrfs.WriteTransferFrame(&input, btrfs.TransferFrame{Type: btrfs.TransferFrameEnd, Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	secondSnapshot := "second-snapshot"
+	writeReceiveTestEnvelope(t, &input, btrfs.ToReceiverMetadata{
+		Version:    btrfs.PROTO_VER,
+		Snapshot:   &secondSnapshot,
+		TargetPath: targetPath,
+	})
+	if err := btrfs.WriteTransferFrame(&input, btrfs.TransferFrame{Type: btrfs.TransferFrameData, Sequence: 1, Payload: payloadTwo}); err != nil {
+		t.Fatal(err)
+	}
+	if err := btrfs.WriteTransferFrame(&input, btrfs.TransferFrame{Type: btrfs.TransferFrameEnd, Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	inputReader, inputWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin, oldStdout, oldStderr := os.Stdin, stdout, stderr
+	os.Stdin = inputReader
+	var output bytes.Buffer
+	stderrOutput := bytes.NewBuffer(nil)
+	stdout, stderr = &output, stderrOutput
+	defer func() {
+		os.Stdin, stdout, stderr = oldStdin, oldStdout, oldStderr
+		_ = inputReader.Close()
+		_ = inputWriter.Close()
+	}()
+	go func() {
+		_, _ = io.Copy(inputWriter, bytes.NewReader(input.Bytes()))
+		_ = inputWriter.Close()
+	}()
+
+	if receiveErr := receive(false, "", nil, nil); receiveErr != nil {
+		t.Fatalf("receive two snapshots: %v; stderr: %s", receiveErr, stderrOutput.String())
+	}
+	responses, err := parseReceiveTestResponses(output.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(responses) != 6 {
+		t.Fatalf("got %d responses, want 3 responses per snapshot", len(responses))
+	}
+	completionOne := responses[2]
+	completionTwo := responses[5]
+	if completionOne.TransferBytes != uint64(len(payloadOne)) {
+		t.Fatalf("first completion bytes = %d, want %d", completionOne.TransferBytes, len(payloadOne))
+	}
+	if completionTwo.TransferBytes != uint64(len(payloadTwo)) {
+		t.Fatalf("second completion bytes = %d, want %d", completionTwo.TransferBytes, len(payloadTwo))
+	}
+}
+
 func TestReceiveDoesNotHangIfBtrfsExitsDuringFrameWrite(t *testing.T) {
 	_, responses, receiveErr := runBinaryReceiveTest(
 		t,
