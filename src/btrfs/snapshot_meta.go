@@ -177,6 +177,25 @@ func LsSnapshots(path string) (entries []string, err error) {
 	return
 }
 
+func LsSnapshotsFiltered(p string, prefix string) (entries []string, err error) {
+	var osent []os.DirEntry
+	entries = make([]string, 0)
+	err = nil
+
+	osent, err = os.ReadDir(p)
+	if err != nil {
+		return
+	}
+
+	for _, ent := range osent {
+		base := path.Base(ent.Name())
+		if ent.IsDir() && strings.Contains(base, prefix) {
+			entries = append(entries, ent.Name())
+		}
+	}
+	return
+}
+
 func GetIncompleteSnapshots(targetPath string) (paths []string, err error) {
 	paths = make([]string, 0)
 	err = nil

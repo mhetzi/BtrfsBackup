@@ -10,6 +10,7 @@ import (
 	"mhetzi/btrfsBackup/anzeiger"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
+	filehistory "mhetzi/btrfsBackup/fileHistory"
 	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/sysd"
 	"os"
@@ -32,6 +33,7 @@ const (
 	ModeTuiTest   Mode = "tui-test"
 	ModeAuthKey   Mode = "auth-key"
 	ModeMonitor   Mode = "monitor"
+	ModeFindFile  Mode = "findFile"
 )
 
 type TuiMode uint8
@@ -57,6 +59,7 @@ type CLIOptions struct {
 	SkipLocked    bool
 	runTUI        TuiMode
 	FullBackup    bool
+	FindFile      string
 }
 
 const cliUsage = `Usage:
@@ -92,6 +95,7 @@ Options:
   --force-cache    Regenerate snapshot size caches
   --tui            Show the terminal UI
   --tui-test       Run the terminal UI test
+  --find		   Find [FILE] in Snapshots and Backups
 
 When counting changes, remaining arguments are passed to ` + "`btrfs send`" + `.
 PROTO_VERSION: %d
@@ -281,6 +285,33 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 		anzeiger.DoTuiTest()
 		finished <- 0
 		return
+	case ModeFindFile:
+		absPath, err := filepath.Abs(options.FindFile)
+
+		if err != nil {
+			stdio.ErrPrintf("--find %s cant find abs path! Err: %v\n", options.FindFile, err)
+			finished <- 100
+			return
+		}
+
+		stdio.OutPrintf("Try to list historys for %s\n", absPath)
+		hist := filehistory.NewHistory(config)
+		l, err := hist.GetAllHistoryForFile(absPath)
+		if err != nil {
+			finished <- 100
+			stdio.ErrPrintf("--find \"%s\" ! Err: %v\n", options.FindFile, err)
+			return
+		}
+		for _, file := range l {
+			stdio.OutPrintf(
+				`
+  - Path:       %s
+    Full Path:  %s
+    IsTarget:   %v
+    IsSnapshot: %v
+    Created:    %v
+`, file.GetSpecialPath(), file.Path, file.IsBackup, file.IsSnap, file.Created)
+		}
 	default:
 		fmt.Fprintf(stderr, "unsupported mode %q\n", options.Mode)
 		finished <- 2
@@ -391,6 +422,15 @@ func parseCLIArgs(args []string) (CLIOptions, error) {
 			continue
 		case "--full", "-f":
 			options.FullBackup = true
+			continue
+		case "--find":
+			if index+1 >= len(args) {
+				return CLIOptions{Help: true}, errors.New("usage: btrfsBackup --find file")
+			}
+			index++
+			options.FindFile = args[index]
+			options.Mode = ModeFindFile
+			continue
 		}
 		options.SendArgs = append(options.SendArgs, arg)
 	}

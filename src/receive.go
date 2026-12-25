@@ -630,6 +630,29 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			}
 		}
 
+		if metadata.ListHistory != "" {
+			if metadata.VolPrefix == "" {
+				err := fmt.Errorf("ListHistory: VolumePrefix not set!")
+				logReceiveError(err)
+				writeErr(res, stdout, err, true)
+				return err
+			} else if target == nil {
+				err := fmt.Errorf("ListHistory: receive metadata does not contain a target path")
+				logReceiveError(err)
+				writeErr(res, stdout, err, true)
+				return err
+			} else {
+				fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory)
+				if err != nil {
+					logReceiveError(err)
+					writeErr(res, stdout, err, true)
+					return err
+				}
+				res.History = fe
+			}
+
+		}
+
 		if metadata.RetainTarget != "" {
 			if target == nil {
 				err := fmt.Errorf("receive metadata does not contain a target path")

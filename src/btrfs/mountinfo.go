@@ -7,11 +7,16 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	stdio "mhetzi/btrfsBackup/StdIo"
+	"mhetzi/btrfsBackup/retention"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/KarpelesLab/reflink"
 )
 
 func getUuidFromBtrfs(mountPoint string) (string, error) {
@@ -296,4 +301,56 @@ func ParseCachedSize(value string) (uint64, error) {
 		result += fraction.Uint64()
 	}
 	return result, nil
+}
+
+func GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
+	fe = make([]FileEntry, 0)
+
+	snaps, err := LsSnapshotsFiltered(target_path, prefix)
+	stdio.OutPrintf("Found %v snaps for given %s path\n", snaps, target_path)
+	stdio.OutPrintf("The Relative path is: %s\n", relativPath)
+
+	for _, snap := range snaps {
+		newAbsPath := path.Join(target_path, snap, relativPath)
+		ts, ts_found := retention.ParseSnapshotTimestamp(snap)
+
+		fi, err := os.Lstat(newAbsPath)
+		if err != nil || !ts_found {
+			stdio.ErrPrintf("Stat File %s failed %v\nTimestamp parsed %v\n", newAbsPath, err, ts)
+			continue
+		}
+		fe = append(fe, FileEntry{
+			FullPath: newAbsPath,
+			Created:  fi.ModTime(),
+			SnapTime: ts,
+		})
+	}
+	return
+}
+
+func GetFile(abs_path string, copyInto *os.File, callback ProgressReaderCallback) error {
+	f, err := os.Open(abs_path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	err = reflink.Reflink(copyInto, f, callback == nil)
+	if err != nil {
+		stdio.ErrPrintf("Reflink failed! Copying file...")
+		info, err2 := os.Lstat(abs_path)
+
+		var size int64 = 0
+		if err2 != nil {
+			stdio.ErrPrintf("Stat failed! No size available!")
+		} else {
+			size = info.Size()
+		}
+
+		pread := NewProgressReader(f, uint64(size), callback)
+		n, err2 := io.Copy(copyInto, pread)
+		if err2 != nil {
+			stdio.ErrPrintf("Failed to copy file! Copied Bytes: %d, Error: %v", n, err2)
+		}
+	}
+	return nil
 }

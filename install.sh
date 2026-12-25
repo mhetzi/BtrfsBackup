@@ -19,6 +19,9 @@ trap 'rm -rf "$build_dir"' 0
 trap 'exit 1' HUP INT TERM
 
 (
+	printf 'Updating via git...\n'
+	git pull || echo "Skipping update"
+	
 	printf 'Building btrfsBackup...\n'
 	cd "$repo_dir/src"
 	GO111MODULE=on go build -buildvcs=false -o "$build_dir/btrfsBackup" .

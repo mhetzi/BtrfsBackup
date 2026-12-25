@@ -275,4 +275,12 @@ func (backend *LocalBackend) EndSession() error {
 	return nil
 }
 
+func (backend *LocalBackend) GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
+	return GetFileHistories(target_path, prefix, relativPath)
+}
+
+func (backend *LocalBackend) GetFile(abs_path string, copyInto *os.File) error {
+	return GetFile(abs_path, copyInto, backend.mySendProgressCallback)
+}
+
 var _ TransferBackend = (*LocalBackend)(nil)

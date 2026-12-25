@@ -48,21 +48,23 @@ type ToReceiverMetadata struct {
 	BenchmarkStart  bool                `json:"benchmark_start,omitempty"`
 	GetVersion      bool                `json:"get_version,omitempty"`
 	VolPrefix       string              `json:"prefix,omitempty"`
+	ListHistory     string              `json:"list_history,omitempty"` //Give Relative Path
 }
 
 type FromReceiverMetadata struct {
-	Version        uint32   `json:"version"`
-	SnapshotList   []string `json:"ls_snaps,omitempty"`
-	Error          string   `json:"error"`
-	Garbled        []string `json:"garbled,omitempty"`
-	WaitingForLock bool     `json:"waiting_for_lock,omitempty"`
-	Cleaned        []string `json:"cleaned,omitempty"`
-	SuccessSnap    string   `json:"last_successfull_snapshot,omitempty"`
-	ReceiveWritten int      `json:"rec_wr,omitempty"`
-	FrameSequence  uint64   `json:"frame_seq,omitempty"`
-	TransferDone   bool     `json:"transfer_done,omitempty"`
-	TransferBytes  uint64   `json:"transfer_bytes,omitempty"`
-	Bye            bool     `json:"bye,omitempty"`
+	Version        uint32      `json:"version"`
+	SnapshotList   []string    `json:"ls_snaps,omitempty"`
+	Error          string      `json:"error"`
+	Garbled        []string    `json:"garbled,omitempty"`
+	WaitingForLock bool        `json:"waiting_for_lock,omitempty"`
+	Cleaned        []string    `json:"cleaned,omitempty"`
+	SuccessSnap    string      `json:"last_successfull_snapshot,omitempty"`
+	ReceiveWritten int         `json:"rec_wr,omitempty"`
+	FrameSequence  uint64      `json:"frame_seq,omitempty"`
+	TransferDone   bool        `json:"transfer_done,omitempty"`
+	TransferBytes  uint64      `json:"transfer_bytes,omitempty"`
+	History        []FileEntry `json:"history,omitempty"`
+	Bye            bool        `json:"bye,omitempty"`
 }
 
 func (m *FromReceiverMetadata) SetErr(err error, exit bool) {
@@ -651,6 +653,32 @@ func (ss *SSHBackend) RemoteTargetSnaphotExists(snapshotName string) (contains b
 		contains = slices.Contains(ss.SnapshotList, fp)
 	}
 	return
+}
+
+func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
+	if backend.callbacks.CurrentAction != nil {
+		backend.callbacks.CurrentAction(fmt.Sprintf("Cleaning target %s", backend.target.Name))
+	}
+
+	meta := ToReceiverMetadata{
+		Version:     PROTO_VER,
+		TargetPath:  backend.target.Path,
+		VolPrefix:   backend.volume.Prefix,
+		ListHistory: relativPath,
+	}
+
+	err = backend.writeReceiveEnvelope(meta)
+	if err != nil {
+		return nil, err
+	}
+
+	response, err := backend.read_response()
+	return response.History, err
+}
+
+func (backend *SSHBackend) GetFile(abs_path string, copyInto *os.File) error {
+
+	return nil
 }
 
 var _ TransferBackend = (*SSHBackend)(nil)

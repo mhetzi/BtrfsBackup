@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -125,6 +126,15 @@ type Config struct {
 	Receiver       *ReceiveConfig           `yaml:"receiver,omitempty"`
 	SystemdUnits   []sysd.SystemdUnitConfig `yaml:"systemd_units,omitempty"`
 	SaveReportPath string                   `yaml:"save_report_path,omitempty"`
+}
+
+func (c *Config) FindVolumeForPath(absPath string) *Volume {
+	for _, v := range c.Volumes {
+		if strings.Contains(absPath, v.SubvolPath) {
+			return &v
+		}
+	}
+	return nil
 }
 
 func (c *Config) GetTarget(name string) (target *TargetConfig) {

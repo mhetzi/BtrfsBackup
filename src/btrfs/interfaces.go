@@ -2,6 +2,7 @@ package btrfs
 
 import (
 	"mhetzi/btrfsBackup/config"
+	"os"
 	"time"
 )
 
@@ -20,6 +21,12 @@ type SnapshotEntry struct {
 	Created time.Time
 }
 
+type FileEntry struct {
+	FullPath string
+	Created  time.Time
+	SnapTime time.Time
+}
+
 type SnapshotTransfer struct {
 	Snapshot   string
 	Parent     string
@@ -35,6 +42,8 @@ type TransferBackend interface {
 	Clean(retain, retain_min config.RetainString, keep string) (CleanedSnapshots, error)
 	EndSession() error
 	GetVersion() (uint32, error)
+	GetFileHistories(target_path, prefix, relativPath string) ([]FileEntry, error)
+	GetFile(abs_path string, copyFile *os.File) error
 }
 
 type TransferBenchmarker interface {
