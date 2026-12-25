@@ -47,7 +47,7 @@ func NewBtrfsReceive(metadata *btrfs.ToReceiverMetadata, target config.TargetCon
 		if err != nil {
 			return nil, err
 		}
-		if _, err := os.Stat(parentPath); err != nil {
+		if _, err := waitForReceivedParent(parentPath, 500*time.Millisecond); err != nil {
 			if os.IsNotExist(err) {
 				if stderr != nil {
 					fmt.Fprintf(stderr, "%v: %q\n", btrfs.ErrReceiveParentMissing, *metadata.Parent)
@@ -126,6 +126,23 @@ func NewBtrfsReceive(metadata *btrfs.ToReceiverMetadata, target config.TargetCon
 
 }
 
+func waitForReceivedParent(parentPath string, timeout time.Duration) (os.FileInfo, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		info, err := os.Stat(parentPath)
+		if err == nil {
+			return info, nil
+		}
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		if !time.Now().Before(deadline) {
+			return nil, err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func (receiver *BtrfsReceive) Finish(hostSpawn bool) error {
 	closeErr := receiver.streamPipeWrite.Close()
 	waitErr := receiver.cmd.Wait()
@@ -137,12 +154,23 @@ func (receiver *BtrfsReceive) Finish(hostSpawn bool) error {
 		receiveErr := fmt.Errorf("btrfs receive: %w", waitErr)
 		return errors.Join(receiveErr, receiver.cleanupPartial(hostSpawn))
 	}
+	snapshotPath, err := receivedSnapshotPath(receiver.targetPath, receiver.receiveingSnapshot)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(snapshotPath); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("btrfs receive completed but snapshot %q was not created", snapshotPath)
+		}
+		return fmt.Errorf("check completed received snapshot %q: %w", snapshotPath, err)
+	}
 	return nil
 }
 
 func (receiver *BtrfsReceive) Abort(hostSpawn bool) error {
-	receiver.cancel()
+	receiver.cmd.WaitDelay = time.Second * 5
 	_ = receiver.streamPipeWrite.Close()
+	receiver.cancel()
 	_ = receiver.cmd.Wait()
 	return receiver.cleanupPartial(hostSpawn)
 }
@@ -317,239 +345,267 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 		if binaryReceiver != nil {
 			var err error
 			res.FrameSequence, res.ReceiveWritten, res.TransferDone, res.TransferBytes, err = binaryReceiver.Process()
+			// logf("binary frame processed: frame=%d written=%d done=%t bytes=%d err=%v\n",
+			// 	res.FrameSequence, res.ReceiveWritten, res.TransferDone, res.TransferBytes, err)
 			if err != nil {
 				writeErr(res, stdout, err, true)
 				logf("Error while Processing binaryFrame: %v", err)
+				return err
 			}
 
+			if res.TransferDone {
+				stdio.OutPrintf("receive(): Transfer done!\n")
+				binaryReceiver = nil
+				if receiver != nil {
+					if finishErr := receiver.Finish(hostSpawn); finishErr != nil {
+						res.TransferDone = false
+						res.TransferBytes = 0
+						writeErr(res, stdout, finishErr, true)
+						logf("finish btrfs receive: %v", finishErr)
+						return finishErr
+					}
+					receiver = nil
+				}
+			}
 			if err := writeResponseEnvelope(stdout, res); err != nil {
 				return fmt.Errorf("write transfer frame response: %w", err)
 			}
-			if res.TransferDone {
-				binaryReceiver = nil
+		} else {
+
+			metadata, err := getMetadata(stream)
+			if err == io.EOF {
 				if receiver != nil {
-					receiver.Finish(hostSpawn)
+					abortErr := receiver.Abort(hostSpawn)
+					receiver = nil
+					if abortErr != nil {
+						return errors.Join(fmt.Errorf("receive stream closed before explicit binary end frame"), fmt.Errorf("abort incomplete receive: %w", abortErr))
+					}
+					return fmt.Errorf("receive stream closed before explicit binary end frame")
 				}
+				return nil
 			}
-			continue
-		}
-
-		metadata, err := getMetadata(stream)
-		if err == io.EOF {
-			if receiver != nil {
-				abortErr := receiver.Abort(hostSpawn)
-				receiver = nil
-				if abortErr != nil {
-					return errors.Join(fmt.Errorf("receive stream closed before explicit binary end frame"), fmt.Errorf("abort incomplete receive: %w", abortErr))
-				}
-				return fmt.Errorf("receive stream closed before explicit binary end frame")
-			}
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if metadata.Version != btrfs.PROTO_VER {
-			return rejectReceiveProtocolVersion(stdout, metadata.Version)
-		}
-
-		if metadata.BenchmarkStart {
-			if receiver != nil {
-				err := fmt.Errorf("cannot start benchmark during an active receive")
-				writeErr(res, stdout, err, true)
-				return err
-			}
-			if metadata.SizeBytes == 0 || metadata.SizeBytes > config.MaxBenchmarkTransferSize {
-				err := fmt.Errorf(
-					"benchmark size must be between 1 and %s",
-					btrfs.FormatBytes(config.MaxBenchmarkTransferSize),
-				)
-				writeErr(res, stdout, err, true)
-				return err
-			}
-			binaryReceiver = filetransfer.NewBinaryReceiver(stream, nil)
-			binaryReceiver.SetToBenchmark(metadata.SizeBytes)
-			if err := writeResponseEnvelope(stdout, res); err != nil {
-				return fmt.Errorf("write benchmark start response: %w", err)
-			}
-			continue
-		}
-
-		if target == nil && metadata.TargetPath != "" {
-			target = &config.TargetConfig{Path: metadata.TargetPath}
-		}
-		if target != nil && metadata.TargetPath != "" {
-			if err := validateReceiveTarget(target); err != nil {
-				writeErr(res, stdout, err, true)
-				return err
-			}
-			if err := validateRestrictedPath(target.Path, restrictPath); err != nil {
-				writeErr(res, stdout, err, true)
-				return err
-			}
-		}
-
-		if metadata.ListSnapshots {
-			if target == nil {
-				err := fmt.Errorf("receive metadata does not contain a target path")
-				writeErr(res, stdout, err, true)
-				return err
-			}
-			res.SnapshotList, err = btrfs.LsSnapshots(target.Path)
 			if err != nil {
-				logf("lsSnapshots: %v\n", err)
-				writeErr(res, stdout, err, true)
 				return err
 			}
-		}
-
-		if metadata.Snapshot != nil && *metadata.Snapshot != "" {
-			if receiver != nil {
-				logReceiveError(fmt.Errorf("new snapshot beginning found, canceling the old one"))
-				if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
-					err = errors.Join(err, fmt.Errorf("abort incomplete receive: %w", abortErr))
-				}
-				receiver = nil
-			}
-			if targetLock != nil {
-				_ = targetLock.Unlock()
-				targetLock = nil
-			}
-			if target == nil {
-				err_ := fmt.Errorf("receive metadata does not contain a target path")
-				writeErr(res, stdout, err_, true)
-				return err_
-			}
-			if err := validateReceiveTarget(target); err != nil {
-				logf("validate receive target: %v\n", err)
-				writeErr(res, stdout, err, true)
-				return err
-			}
-			if err := validateRestrictedPath(target.Path, restrictPath); err != nil {
-				logf("validate restricted path: %v\n", err)
-				writeErr(res, stdout, err, true)
-				return err
+			if metadata.Version != btrfs.PROTO_VER {
+				return rejectReceiveProtocolVersion(stdout, metadata.Version)
 			}
 
-			if cfg != nil && cfg.Receiver != nil && cfg.Receiver.ExclusiveTargets {
-				lock, err := getFlock(cfg, target)
-				if err != nil {
-					logf("getFlock: %v\n", err)
+			if metadata.BenchmarkStart {
+				if receiver != nil {
+					err := fmt.Errorf("cannot start benchmark during an active receive")
 					writeErr(res, stdout, err, true)
 					return err
 				}
-				fmt.Fprintf(stderr, "Waiting for lock on %q...\n", lock.Path())
-				if err := waitForReceiveLock(lock, stream, os.Stdin); err != nil {
-					logf("wait for receive lock: %v\n", err)
+				if metadata.SizeBytes == 0 || metadata.SizeBytes > config.MaxBenchmarkTransferSize {
+					err := fmt.Errorf(
+						"benchmark size must be between 1 and %s",
+						btrfs.FormatBytes(config.MaxBenchmarkTransferSize),
+					)
 					writeErr(res, stdout, err, true)
-					return fmt.Errorf("wait for receive lock: %w", err)
+					return err
 				}
-				targetLock = lock
-			}
-			receiver, err = NewBtrfsReceive(metadata, *target)
-			if err != nil {
-				if errors.Is(err, btrfs.ErrReceiveParentMissing) || errors.Is(err, btrfs.ErrReceiveSnapshotExists) {
-					writeErr(res, stdout, err, false)
-					continue
+				binaryReceiver = filetransfer.NewBinaryReceiver(stream, nil)
+				binaryReceiver.SetToBenchmark(metadata.SizeBytes)
+				if err := writeResponseEnvelope(stdout, res); err != nil {
+					return fmt.Errorf("write benchmark start response: %w", err)
 				}
-				writeErr(res, stdout, err, true)
-				return err
+				continue
 			}
 
-			binaryReceiver = filetransfer.NewBinaryReceiver(stream, receiver.streamPipeWrite)
-			binaryReceiver.SetToTransfer()
-
-			if err := writeResponseEnvelope(stdout, res); err != nil {
-				return fmt.Errorf("write receive-start response: %w", err)
+			if target == nil && metadata.TargetPath != "" {
+				target = &config.TargetConfig{Path: metadata.TargetPath}
 			}
-			continue
-		}
-
-		if metadata.ToDelete != "" {
-			err := validateRestrictedPath(metadata.ToDelete, restrictPath)
-			if err == nil {
-				err = deleteSubvolume(metadata.ToDelete, hostSpawn)
-			}
-			if err != nil {
-				logf("deleteReceivedSnapshot: %v\n", err)
-				logReceiveError(err)
-				res.SetErr(err, false)
-			}
-		}
-
-		if metadata.CleanupTarget {
-			if target == nil {
-				err := fmt.Errorf("receive metadata does not contain a target path")
-				writeErr(res, stdout, err, true)
-				return err
-			}
-			snaps, err := btrfs.GetIncompleteSnapshots(target.Path)
-			if err != nil {
-				logf("getIncompleteSnapshots: %v\n", err)
-				logReceiveError(err)
-				res.Error = fmt.Sprintf("%v", err)
-				res.Bye = false
-			}
-			res.Garbled = snaps
-			for _, snap := range snaps {
-				if snap == "" {
-					continue
+			if target != nil && metadata.TargetPath != "" {
+				if err := validateReceiveTarget(target); err != nil {
+					writeErr(res, stdout, err, true)
+					return err
 				}
-				fmt.Fprintf(stderr, "Deleting incomplete Snapshot %s\n", snap)
-				logReceiveError(fmt.Errorf("Deleting incomplete Snapshot %s", snap))
-				if err := deleteSubvolume(snap, hostSpawn); err != nil {
+				if err := validateRestrictedPath(target.Path, restrictPath); err != nil {
+					writeErr(res, stdout, err, true)
+					return err
+				}
+			}
+
+			if metadata.ListSnapshots {
+				if target == nil {
+					err := fmt.Errorf("receive metadata does not contain a target path")
+					writeErr(res, stdout, err, true)
+					return err
+				}
+				res.SnapshotList, err = btrfs.LsSnapshots(target.Path)
+				if err != nil {
+					logf("lsSnapshots: %v\n", err)
+					writeErr(res, stdout, err, true)
+					return err
+				}
+			}
+
+			if metadata.Snapshot != nil && *metadata.Snapshot != "" {
+				if receiver != nil {
+					logReceiveError(fmt.Errorf("new snapshot beginning found, canceling the old one"))
+					if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
+						err = errors.Join(err, fmt.Errorf("abort incomplete receive: %w", abortErr))
+					}
+					receiver = nil
+				}
+				if targetLock != nil {
+					_ = targetLock.Unlock()
+					targetLock = nil
+				}
+				if target == nil {
+					err_ := fmt.Errorf("receive metadata does not contain a target path")
+					writeErr(res, stdout, err_, true)
+					return err_
+				}
+				if err := validateReceiveTarget(target); err != nil {
+					logf("validate receive target: %v\n", err)
+					writeErr(res, stdout, err, true)
+					return err
+				}
+				if err := validateRestrictedPath(target.Path, restrictPath); err != nil {
+					logf("validate restricted path: %v\n", err)
+					writeErr(res, stdout, err, true)
+					return err
+				}
+
+				if cfg != nil && cfg.Receiver != nil && cfg.Receiver.ExclusiveTargets {
+					lock, err := getFlock(cfg, target)
+					if err != nil {
+						logf("getFlock: %v\n", err)
+						writeErr(res, stdout, err, true)
+						return err
+					}
+					fmt.Fprintf(stderr, "Waiting for lock on %q...\n", lock.Path())
+					if err := waitForReceiveLock(lock, stream, os.Stdin); err != nil {
+						logf("wait for receive lock: %v\n", err)
+						writeErr(res, stdout, err, true)
+						return fmt.Errorf("wait for receive lock: %w", err)
+					}
+					targetLock = lock
+				}
+				receiver, err = NewBtrfsReceive(metadata, *target)
+				if err != nil {
+					if errors.Is(err, btrfs.ErrReceiveParentMissing) || errors.Is(err, btrfs.ErrReceiveSnapshotExists) {
+						writeErr(res, stdout, err, false)
+						continue
+					}
+					writeErr(res, stdout, err, true)
+					return err
+				}
+
+				binaryReceiver = filetransfer.NewBinaryReceiver(stream, receiver.streamPipeWrite)
+				binaryReceiver.SetToTransfer()
+				stdio.OutPrintf("Switched to BinaryReceiver for %s\n", *metadata.Snapshot)
+
+				if err := writeResponseEnvelope(stdout, res); err != nil {
+					return fmt.Errorf("write receive-start response: %w", err)
+				}
+				continue
+			}
+
+			if metadata.ToDelete != "" {
+				err := validateRestrictedPath(metadata.ToDelete, restrictPath)
+				if err == nil {
+					err = deleteSubvolume(metadata.ToDelete, hostSpawn)
+				}
+				if err != nil {
 					logf("deleteReceivedSnapshot: %v\n", err)
 					logReceiveError(err)
 					res.SetErr(err, false)
-				} else {
-					logf("deleteReceivedSnapshot: %v\n", snap)
-					fmt.Fprintf(stderr, "deleteReceivedSnapshot: %v\n", snap)
 				}
 			}
-		}
 
-		if metadata.ListHistory != "" {
-			if metadata.VolPrefix == "" {
-				err := fmt.Errorf("ListHistory: VolumePrefix not set!")
-				logReceiveError(err)
-				writeErr(res, stdout, err, true)
-				return err
-			} else if target == nil {
-				err := fmt.Errorf("ListHistory: receive metadata does not contain a target path")
-				logReceiveError(err)
-				writeErr(res, stdout, err, true)
-				return err
-			} else {
-				fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory)
-				if err != nil {
-					logReceiveError(err)
+			if metadata.CleanupTarget {
+				if target == nil {
+					err := fmt.Errorf("receive metadata does not contain a target path")
 					writeErr(res, stdout, err, true)
 					return err
 				}
-				res.History = fe
+				snaps, err := btrfs.GetIncompleteSnapshots(target.Path)
+				if err != nil {
+					logf("getIncompleteSnapshots: %v\n", err)
+					logReceiveError(err)
+					res.Error = fmt.Sprintf("%v", err)
+					res.Bye = false
+				}
+				res.Garbled = snaps
+				for _, snap := range snaps {
+					if snap == "" {
+						continue
+					}
+					fmt.Fprintf(stderr, "Deleting incomplete Snapshot %s\n", snap)
+					logReceiveError(fmt.Errorf("Deleting incomplete Snapshot %s", snap))
+					if err := deleteSubvolume(snap, hostSpawn); err != nil {
+						logf("deleteReceivedSnapshot: %v\n", err)
+						logReceiveError(err)
+						res.SetErr(err, false)
+					} else {
+						logf("deleteReceivedSnapshot: %v\n", snap)
+						fmt.Fprintf(stderr, "deleteReceivedSnapshot: %v\n", snap)
+					}
+				}
 			}
 
-		}
+			if metadata.ListHistory != "" {
+				if metadata.VolPrefix == "" {
+					err := fmt.Errorf("ListHistory: VolumePrefix not set!")
+					logReceiveError(err)
+					writeErr(res, stdout, err, true)
+					return err
+				} else if target == nil {
+					err := fmt.Errorf("ListHistory: receive metadata does not contain a target path")
+					logReceiveError(err)
+					writeErr(res, stdout, err, true)
+					return err
+				} else {
+					fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory)
+					if err != nil {
+						logReceiveError(err)
+						writeErr(res, stdout, err, true)
+						return err
+					}
+					res.History = fe
+				}
 
-		if metadata.RetainTarget != "" {
-			if target == nil {
-				err := fmt.Errorf("receive metadata does not contain a target path")
-				writeErr(res, stdout, err, true)
-				return err
 			}
-			del, err := btrfs.CleanTargetSnapshots(target.Path, metadata.RetainTarget, metadata.RetainTargetMin, hostSpawn, metadata.VolPrefix, "")
-			res.Cleaned = del
-			if err != nil {
-				writeErr(res, stdout, err, true)
-				return err
+
+			if metadata.RetainTarget != "" {
+				if target == nil {
+					err := fmt.Errorf("receive metadata does not contain a target path")
+					writeErr(res, stdout, err, true)
+					return err
+				}
+				del, err := btrfs.CleanTargetSnapshots(target.Path, metadata.RetainTarget, metadata.RetainTargetMin, hostSpawn, metadata.VolPrefix, "")
+				res.Cleaned = del
+				if err != nil {
+					writeErr(res, stdout, err, true)
+					return err
+				}
+			}
+
+			if metadata.Exit {
+				if binaryReceiver != nil || receiver != nil {
+					err := fmt.Errorf("receiver session exit while a binary transfer is active")
+					if receiver != nil {
+						if abortErr := receiver.Abort(hostSpawn); abortErr != nil {
+							err = errors.Join(err, fmt.Errorf("abort incomplete receive: %w", abortErr))
+						}
+						receiver = nil
+					}
+					binaryReceiver = nil
+					writeErr(res, stdout, err, true)
+					return err
+				}
+				if err := writeResponseEnvelope(stdout, res); err != nil {
+					return fmt.Errorf("write receiver session exit response: %w", err)
+				}
+				return nil
 			}
 		}
 
 		if err := writeResponseEnvelope(stdout, res); err != nil {
 			return fmt.Errorf("write receive response: %w", err)
-		}
-		if metadata.Exit {
-			return nil
 		}
 	}
 }

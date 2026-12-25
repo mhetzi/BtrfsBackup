@@ -71,3 +71,68 @@ func TestReadTransferFrameRejectsOversizedPayloadBeforeAllocation(t *testing.T) 
 		t.Fatalf("ReadTransferFrame() error = %v, want oversized payload rejection", err)
 	}
 }
+
+func TestBinaryReceiverRejectsUnexpectedSequenceWithoutWriting(t *testing.T) {
+	var wire bytes.Buffer
+	if err := WriteTransferFrame(&wire, TransferFrame{
+		Type:     TransferFrameData,
+		Sequence: 2,
+		Payload:  []byte("payload"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var received bytes.Buffer
+	receiver := NewBinaryReceiver(bytes.NewReader(wire.Bytes()), &received)
+	receiver.SetToTransfer()
+	sequence, written, done, total, err := receiver.Process()
+	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("unexpected transfer frame sequence 2, expected 1")) {
+		t.Fatalf("Process() error = %v", err)
+	}
+	if sequence != 2 || written != 0 || done || total != 0 {
+		t.Fatalf("Process() = (%d, %d, %t, %d), want rejected frame 2", sequence, written, done, total)
+	}
+	if received.Len() != 0 {
+		t.Fatalf("unexpected sequence wrote %d payload bytes", received.Len())
+	}
+}
+
+func TestBinaryReceiverProcessesTwoFramesAndCompletion(t *testing.T) {
+	var wire bytes.Buffer
+	for _, frame := range []TransferFrame{
+		{Type: TransferFrameData, Sequence: 1, Payload: []byte("first")},
+		{Type: TransferFrameData, Sequence: 2, Payload: []byte("second")},
+		{Type: TransferFrameEnd, Sequence: 3},
+	} {
+		if err := WriteTransferFrame(&wire, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var received bytes.Buffer
+	receiver := NewBinaryReceiver(bytes.NewReader(wire.Bytes()), &received)
+	receiver.SetToTransfer()
+
+	for index, wantSequence := range []uint64{1, 2, 3} {
+		sequence, written, done, total, err := receiver.Process()
+		if err != nil {
+			t.Fatalf("frame %d: %v", index+1, err)
+		}
+		if sequence != wantSequence {
+			t.Fatalf("frame %d sequence = %d, want %d", index+1, sequence, wantSequence)
+		}
+		if index < 2 {
+			if done || written == 0 {
+				t.Fatalf("data frame %d: written=%d done=%t", index+1, written, done)
+			}
+			continue
+		}
+		if !done || total != 11 {
+			t.Fatalf("completion: done=%t bytes=%d, want 11", done, total)
+		}
+	}
+
+	if got := received.String(); got != "firstsecond" {
+		t.Fatalf("received payload = %q", got)
+	}
+}

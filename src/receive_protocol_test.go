@@ -116,6 +116,18 @@ func TestWaitForReceiveLockAcquiresAfterRelease(t *testing.T) {
 	}
 }
 
+func TestWaitForReceivedParentAppearsAfterDelay(t *testing.T) {
+	parentPath := filepath.Join(t.TempDir(), "parent-snapshot")
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_ = os.Mkdir(parentPath, 0o700)
+	}()
+
+	if _, err := waitForReceivedParent(parentPath, 250*time.Millisecond); err != nil {
+		t.Fatalf("wait for received parent: %v", err)
+	}
+}
+
 func TestReceiveRequiresExplicitEndAndSuccessfulBtrfsExit(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -168,7 +180,7 @@ func TestReceiveResetsByteCountBetweenSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeBtrfs := filepath.Join(binDir, "btrfs")
-	script := "#!/bin/sh\n[ \"$1\" = receive ] || exit 2\ncat >/dev/null\nexit 0\n"
+	script := "#!/bin/sh\n[ \"$1\" = receive ] || exit 2\ncat >/dev/null\nmkdir -p \"$2/first-snapshot\" \"$2/second-snapshot\"\nexit 0\n"
 	if err := os.WriteFile(fakeBtrfs, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +290,7 @@ func runBinaryReceiveTest(
 	}
 	receivedPath := filepath.Join(temp, "received-stream")
 	fakeBtrfs := filepath.Join(binDir, "btrfs")
-	script := "#!/bin/sh\n[ \"$1\" = receive ] || exit 2\ncat > \"$BTRFS_TEST_RECEIVED\"\nexit \"$BTRFS_TEST_EXIT\"\n"
+	script := "#!/bin/sh\n[ \"$1\" = receive ] || exit 2\ncat > \"$BTRFS_TEST_RECEIVED\"\nmkdir -p \"$2/test-snapshot\"\nexit \"$BTRFS_TEST_EXIT\"\n"
 	if customScript != "" {
 		script = customScript
 	}

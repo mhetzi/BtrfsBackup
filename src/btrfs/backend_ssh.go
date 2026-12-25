@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/filetransfer"
 	"mhetzi/btrfsBackup/report"
@@ -86,12 +87,13 @@ type SSHBackend struct {
 	callbacks  TransferCallbacks
 	reporter   *report.Report
 
-	ssh_process  *exec.Cmd
-	ssh_out      *bufio.Reader
-	ssh_in       io.WriteCloser
-	ctx          *context.Context
-	cancel       *context.CancelFunc
-	SnapshotList []string
+	ssh_process   *exec.Cmd
+	ssh_out       *bufio.Reader
+	ssh_in        io.WriteCloser
+	ctx           *context.Context
+	cancel        *context.CancelFunc
+	SnapshotList  []string
+	frameSequence uint64
 }
 
 // NewSSHBackend creates a new SSH backend for transferring snapshots
@@ -281,18 +283,19 @@ func (sb *SSHBackend) TransferSnapshot(snap SnapshotTransfer) (err error) {
 	data := make([]byte, int(blockSize))
 	started := time.Now()
 	var sent uint64
-	var frameSequence uint64 = 1
+	sb.frameSequence = 1
 	for {
+		// stdio.OutPrintf("TransferSnapshot() for sequence %d\n", sb.frameSequence)
 		n, final, readErr := readTransferChunk(buf_send, data)
 		if n > 0 {
-			if err := sb.sendDataFrame(data[:n], frameSequence); err != nil {
+			if err := sb.sendDataFrame(sb.frameSequence, data[:n]); err != nil {
 				_ = btrfsSend.Process.Kill()
 				_ = btrfsSend.Wait()
 				sb.Cancel()
 				return err
 			}
-			frameSequence++
 			sent += uint64(n)
+			sb.frameSequence++
 			sb.progressWriterCallback(sent, snap.IncerementalSize, time.Since(started), buf_send.Buffered(), len(data))
 		}
 		if readErr != nil && !final {
@@ -302,16 +305,18 @@ func (sb *SSHBackend) TransferSnapshot(snap SnapshotTransfer) (err error) {
 			return fmt.Errorf("read btrfs send stream: %w", readErr)
 		}
 		if final {
+			stdio.OutPrintf("Final packet!\n")
 			break
 		}
 	}
 
 	sendErr := btrfsSend.Wait()
 	if sendErr != nil {
+		fmt.Fprintf(*sb.stderr, "btrfs send ended before transfer completion at %d sent bytes: %v\n", sent, sendErr)
 		sb.Cancel()
 		return fmt.Errorf("btrfs send: %w", sendErr)
 	}
-	if err := sb.sendEndFrame(frameSequence, sent); err != nil {
+	if err := sb.sendEndFrame(sb.frameSequence, sent); err != nil {
 		sb.Cancel()
 		return err
 	}
@@ -334,7 +339,7 @@ func readTransferChunk(reader io.Reader, buffer []byte) (int, bool, error) {
 	return n, false, err
 }
 
-func (sb *SSHBackend) sendDataFrame(data []byte, sequence uint64) error {
+func (sb *SSHBackend) sendDataFrame(sequence uint64, data []byte) error {
 	if err := filetransfer.WriteTransferFrame(sb.ssh_in, filetransfer.TransferFrame{
 		Type:     filetransfer.TransferFrameData,
 		Sequence: sequence,
@@ -342,38 +347,68 @@ func (sb *SSHBackend) sendDataFrame(data []byte, sequence uint64) error {
 	}); err != nil {
 		return err
 	}
-	response, err := sb.read_response()
-	if err != nil {
-		return err
+
+	retry := true
+	var response *FromReceiverMetadata
+
+	for {
+		var err error = nil
+		response, err = sb.read_response()
+		if err != nil {
+			return err
+		}
+		if err := receiverResponseError(response); err != nil {
+			return err
+		}
+		if response.FrameSequence != sequence {
+			if retry {
+				retry = false
+				continue
+			}
+			return fmt.Errorf(
+				"receiver acknowledged frame %d, expected %d; sender and receiver binaries may use incompatible transfer protocols",
+				response.FrameSequence,
+				sequence,
+			)
+		}
+		break
 	}
-	if err := receiverResponseError(response); err != nil {
-		return err
-	}
-	if response.FrameSequence != sequence {
-		return fmt.Errorf("receiver acknowledged frame %d, expected %d", response.FrameSequence, sequence)
-	}
+
 	if response.ReceiveWritten != len(data) {
 		return fmt.Errorf("receiver accepted %d bytes for frame %d, expected %d", response.ReceiveWritten, sequence, len(data))
 	}
+	// stdio.OutPrintf("sendDataFrame() Sent %d Bytes with framesequence: %d\n", len(data), sequence)
 	return nil
 }
 
-func (sb *SSHBackend) sendEndFrame(sequence, expectedBytes uint64) error {
+func (sb *SSHBackend) sendEndFrame(sequence uint64, expectedBytes uint64) error {
+	stdio.OutPrintf("Sending endframe! After %v Bytes.", expectedBytes)
 	if err := filetransfer.WriteTransferFrame(sb.ssh_in, filetransfer.TransferFrame{
 		Type:     filetransfer.TransferFrameEnd,
 		Sequence: sequence,
 	}); err != nil {
 		return err
 	}
-	response, err := sb.read_response()
-	if err != nil {
-		return err
-	}
-	if err := receiverResponseError(response); err != nil {
-		return err
-	}
-	if response.FrameSequence != sequence {
-		return fmt.Errorf("receiver acknowledged end frame %d, expected %d", response.FrameSequence, sequence)
+	retry := true
+	var response *FromReceiverMetadata
+
+	for {
+		var err error = nil
+		response, err = sb.read_response()
+		if err != nil {
+			return err
+		}
+		if err := receiverResponseError(response); err != nil {
+			return err
+		}
+		if response.FrameSequence != sequence {
+			if retry {
+				retry = false
+				continue
+			}
+			return fmt.Errorf("receiver acknowledged end frame %d, expected %d", response.FrameSequence, sequence)
+		}
+		break
 	}
 	if !response.TransferDone {
 		return fmt.Errorf("receiver did not confirm successful transfer completion")
@@ -413,7 +448,7 @@ func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []by
 
 	started := time.Now()
 	var sent uint64
-	var frameSequence uint64 = 1
+	sb.frameSequence = 1
 	for sent < size {
 		fmt.Fprintf(os.Stderr, "\r\033[K%d / %d", sent, size)
 		chunkSize := uint64(blockSize)
@@ -421,14 +456,14 @@ func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []by
 			chunkSize = remaining
 		}
 
-		if err := sb.sendDataFrame(payload[:int(chunkSize)], frameSequence); err != nil {
+		if err := sb.sendDataFrame(sb.frameSequence, payload[:int(chunkSize)]); err != nil {
 			return 0, err
 		}
 		sent += chunkSize
-		frameSequence++
+		sb.frameSequence++
 	}
 
-	if err := sb.sendEndFrame(frameSequence, sent); err != nil {
+	if err := sb.sendEndFrame(sb.frameSequence, sent); err != nil {
 		return 0, err
 	}
 	return time.Since(started), nil
@@ -509,7 +544,22 @@ func (sb *SSHBackend) EndSession() error {
 
 	var closeErr error
 	if sb.ssh_in != nil {
-		closeErr = sb.ssh_in.Close()
+		if err := sb.writeReceiveEnvelope(ToReceiverMetadata{
+			Version: PROTO_VER,
+			Exit:    true,
+		}); err != nil {
+			closeErr = errors.Join(closeErr, fmt.Errorf("send receiver session exit: %w", err))
+		} else {
+			response, err := sb.read_response()
+			if err == nil {
+				if err := receiverResponseError(response); err != nil {
+					closeErr = errors.Join(closeErr, fmt.Errorf("receiver session exit: %w", err))
+				}
+			}
+		}
+	}
+	if sb.ssh_in != nil {
+		closeErr = errors.Join(closeErr, sb.ssh_in.Close())
 		sb.ssh_in = nil
 	}
 	if closeErr != nil && sb.cancel != nil {

@@ -448,6 +448,73 @@ func TestSSHBenchmarkTransferFramesAndAcknowledgesPayload(t *testing.T) {
 	}
 }
 
+func TestSSHEndSessionSendsExplicitExit(t *testing.T) {
+	client, server := net.Pipe()
+	backend := &SSHBackend{
+		target:  TargetConfig{Name: "test"},
+		ssh_in:  client,
+		ssh_out: bufio.NewReader(client),
+	}
+
+	serverErr := make(chan error, 1)
+	go func() {
+		magic := make([]byte, len(ReceiveEnvelopeMagic))
+		if _, err := io.ReadFull(server, magic); err != nil {
+			serverErr <- err
+			return
+		}
+		if string(magic) != ReceiveEnvelopeMagic {
+			serverErr <- fmt.Errorf("request magic = %q", magic)
+			return
+		}
+		var metadataLength uint32
+		if err := binary.Read(server, binary.LittleEndian, &metadataLength); err != nil {
+			serverErr <- err
+			return
+		}
+		metadataBytes := make([]byte, metadataLength)
+		if _, err := io.ReadFull(server, metadataBytes); err != nil {
+			serverErr <- err
+			return
+		}
+		var metadata ToReceiverMetadata
+		if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+			serverErr <- err
+			return
+		}
+		if !metadata.Exit {
+			serverErr <- fmt.Errorf("exit metadata = %#v", metadata)
+			return
+		}
+		response, err := json.Marshal(FromReceiverMetadata{Version: PROTO_VER})
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		if _, err := io.WriteString(server, ResponseEnvelopeMagic); err != nil {
+			serverErr <- err
+			return
+		}
+		if err := binary.Write(server, binary.LittleEndian, uint32(len(response))); err != nil {
+			serverErr <- err
+			return
+		}
+		if _, err := server.Write(response); err != nil {
+			serverErr <- err
+			return
+		}
+		serverErr <- nil
+	}()
+
+	if err := backend.EndSession(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+	_ = server.Close()
+}
+
 func TestSSHEndFrameRequiresCompletionAcknowledgement(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()

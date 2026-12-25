@@ -3,6 +3,7 @@ package filetransfer
 import (
 	"fmt"
 	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 )
 
 type BinaryReceiver struct {
@@ -60,7 +61,7 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 
 	FrameSequence = frame.Sequence
 	if frame.Sequence != r.expectedFrameSequence {
-		err = fmt.Errorf(
+		return FrameSequence, 0, false, r.binaryTransferReceived, fmt.Errorf(
 			"unexpected transfer frame sequence %d, expected %d",
 			frame.Sequence,
 			r.expectedFrameSequence,
@@ -102,6 +103,7 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		}
 		r.expectedFrameSequence++
 	case TransferFrameEnd:
+		stdio.OutPrintf("Ending Binary Transfer!")
 		if r.benchmarkActive {
 			if r.benchmarkReceived != r.benchmarkExpected {
 				err = fmt.Errorf(
@@ -115,6 +117,7 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		} else {
 			r.binaryTransferActive = false
 		}
+		r.expectedFrameSequence++
 		TransferDone = true
 		TransferBytes = r.binaryTransferReceived
 		r.binaryTransferActive = false
