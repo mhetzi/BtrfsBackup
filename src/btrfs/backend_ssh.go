@@ -344,6 +344,13 @@ func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []by
 	if err != nil {
 		return 0, err
 	}
+	stdio.OutPrintf("Benchmark start got response: %v\n", response)
+
+	if !response.BinaryReady {
+		stdio.ErrPrintf("BinaryReceiver reported not Ready")
+		return 0, err
+	}
+
 	if err := receiverResponseError(response); err != nil {
 		return 0, err
 	}
@@ -352,6 +359,7 @@ func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []by
 
 	sender := filetransfer.NewBinarySender(sb.ssh_in, nil, sb.ssh_out, int64(size), uint64(blockSize))
 	err = sender.Benchmark(payload, blockSize)
+	sender.Close()
 	if err != nil {
 		return 0, err
 	}

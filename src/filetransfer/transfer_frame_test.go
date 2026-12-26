@@ -83,7 +83,7 @@ func TestBinaryReceiverRejectsUnexpectedSequenceWithoutWriting(t *testing.T) {
 	}
 
 	var received bytes.Buffer
-	receiver := NewBinaryReceiver(bytes.NewReader(wire.Bytes()), &received)
+	receiver := NewBinaryReceiver(bytes.NewReader(wire.Bytes()), &received, io.Discard)
 	receiver.SetToTransfer()
 	sequence, written, done, total, err := receiver.Process()
 	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("unexpected transfer frame sequence 2, expected 1")) {
@@ -110,7 +110,7 @@ func TestBinaryReceiverProcessesTwoFramesAndCompletion(t *testing.T) {
 	}
 
 	var received bytes.Buffer
-	receiver := NewBinaryReceiver(bytes.NewReader(wire.Bytes()), &received)
+	receiver := NewBinaryReceiver(bytes.NewReader(wire.Bytes()), &received, io.Discard)
 	receiver.SetToTransfer()
 
 	for index, wantSequence := range []uint64{1, 2, 3} {

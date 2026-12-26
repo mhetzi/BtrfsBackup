@@ -55,13 +55,13 @@ func WriteTransferFrame(output io.Writer, frame TransferFrame) error {
 func ReadTransferFrame(input io.Reader) (TransferFrame, error) {
 	var header [transferFrameHeaderSize]byte
 	if _, err := io.ReadFull(input, header[:]); err != nil {
-		return TransferFrame{}, fmt.Errorf("read transfer frame header: %w", err)
+		return TransferFrame{}, fmt.Errorf("Bin: read transfer frame header: %w", err)
 	}
 	if string(header[:4]) != transferFrameMagic {
-		return TransferFrame{}, fmt.Errorf("invalid transfer frame magic %q", header[:4])
+		return TransferFrame{}, fmt.Errorf("Bin: invalid transfer frame magic %q", header[:4])
 	}
 	if header[5] != 0 || header[6] != 0 || header[7] != 0 {
-		return TransferFrame{}, fmt.Errorf("transfer frame reserved bytes must be zero")
+		return TransferFrame{}, fmt.Errorf("Bin: transfer frame reserved bytes must be zero")
 	}
 
 	frame := TransferFrame{
@@ -93,7 +93,11 @@ func validateTransferFrame(frameType byte, payloadLength int) error {
 		if payloadLength == 0 || payloadLength > MaxTransferFrameSize {
 			return fmt.Errorf("invalid transfer data frame length %d", payloadLength)
 		}
-	case TransferFrameEnd, TransferFrameResponse:
+	case TransferFrameResponse:
+		if payloadLength != 8 {
+			return fmt.Errorf("transfer response frame must contain an 8-byte byte count")
+		}
+	case TransferFrameEnd:
 		if payloadLength != 0 {
 			return fmt.Errorf("transfer end frame must be empty")
 		}
@@ -121,7 +125,7 @@ func writeAll(output io.Writer, data []byte) error {
 }
 
 func SendEndFrame(sequence uint64, writer io.Writer, reader io.Reader, expectedBytes uint64) error {
-	stdio.OutPrintf("Sending endframe! After %v Bytes.", expectedBytes)
+	stdio.OutPrintf("Sending endframe! After %v Bytes.\n", expectedBytes)
 	if err := WriteTransferFrame(writer, TransferFrame{
 		Type:     TransferFrameEnd,
 		Sequence: sequence,
@@ -148,10 +152,6 @@ func SendEndFrame(sequence uint64, writer io.Writer, reader io.Reader, expectedB
 	}
 	if response.Type != TransferFrameEnd {
 		return fmt.Errorf("receiver did not confirm successful transfer completion")
-	}
-	transferBytes := binary.BigEndian.Uint64(response.Payload)
-	if transferBytes != expectedBytes {
-		return fmt.Errorf("receiver completed %d bytes, sender sent %d", transferBytes, expectedBytes)
 	}
 	return nil
 }

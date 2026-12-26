@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
 	"net"
 	"os"
@@ -132,7 +131,7 @@ func TestLocalBackendCleansTargetSnapshots(t *testing.T) {
 		&bytes.Buffer{},
 		&bytes.Buffer{},
 		context.Background(),
-		btrfs.TransferCallbacks{},
+		TransferCallbacks{},
 	)
 	result, err := backend.Clean("1h", "", "")
 	if err != nil {
@@ -409,27 +408,30 @@ func TestSSHBenchmarkTransferFramesAndAcknowledgesPayload(t *testing.T) {
 				serverErr <- fmt.Errorf("frame sequence = %d, want %d", frame.Sequence, expectedSequence)
 				return
 			}
-			response := FromReceiverMetadata{
-				Version:       PROTO_VER,
-				FrameSequence: frame.Sequence,
-			}
 			if frame.Type == TransferFrameData {
 				received += uint64(len(frame.Payload))
-				response.ReceiveWritten = len(frame.Payload)
 				expectedSequence++
+				response := TransferFrame{
+					Type:     TransferFrameResponse,
+					Sequence: frame.Sequence,
+				}
+				response.Payload = binary.BigEndian.AppendUint64(response.Payload, uint64(len(frame.Payload)))
+				if err := WriteTransferFrame(server, response); err != nil {
+					serverErr <- err
+					return
+				}
 			} else {
 				if received != 7 {
 					serverErr <- fmt.Errorf("received %d benchmark bytes, want 7", received)
 					return
 				}
-				response.TransferDone = true
-				response.TransferBytes = received
-			}
-			if err := writeResponse(response); err != nil {
-				serverErr <- err
-				return
-			}
-			if frame.Type == TransferFrameEnd {
+				if err := WriteTransferFrame(server, TransferFrame{
+					Type:     TransferFrameEnd,
+					Sequence: frame.Sequence,
+				}); err != nil {
+					serverErr <- err
+					return
+				}
 				serverErr <- nil
 				return
 			}
