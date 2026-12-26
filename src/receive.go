@@ -355,6 +355,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 
 			if res.TransferDone {
 				stdio.OutPrintf("receive(): Transfer done!\n")
+
 				binaryReceiver = nil
 				if receiver != nil {
 					if finishErr := receiver.Finish(hostSpawn); finishErr != nil {
@@ -366,6 +367,8 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					}
 					receiver = nil
 				}
+			} else {
+				continue
 			}
 		} else {
 			metadata, err := getMetadata(stream)
@@ -391,6 +394,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				if receiver != nil {
 					err := fmt.Errorf("cannot start benchmark during an active receive")
 					writeErr(res, stdout, err, true)
+					logf("%v", err)
 					return err
 				}
 				if metadata.SizeBytes == 0 || metadata.SizeBytes > config.MaxBenchmarkTransferSize {
@@ -399,6 +403,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 						btrfs.FormatBytes(config.MaxBenchmarkTransferSize),
 					)
 					writeErr(res, stdout, err, true)
+					logf("%v", err)
 					return err
 				}
 				binaryReceiver = filetransfer.NewBinaryReceiver(stream, nil, os.Stdout)
@@ -416,10 +421,12 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			if target != nil && metadata.TargetPath != "" {
 				if err := validateReceiveTarget(target); err != nil {
 					writeErr(res, stdout, err, true)
+					logf("%v", err)
 					return err
 				}
 				if err := validateRestrictedPath(target.Path, restrictPath); err != nil {
 					writeErr(res, stdout, err, true)
+					logf("%v", err)
 					return err
 				}
 			}
@@ -428,6 +435,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				if target == nil {
 					err := fmt.Errorf("receive metadata does not contain a target path")
 					writeErr(res, stdout, err, true)
+					logf("%v", err)
 					return err
 				}
 				res.SnapshotList, err = btrfs.LsSnapshots(target.Path)
@@ -452,6 +460,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				}
 				if target == nil {
 					err_ := fmt.Errorf("receive metadata does not contain a target path")
+					logf("%v", err)
 					writeErr(res, stdout, err_, true)
 					return err_
 				}
@@ -484,9 +493,11 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				receiver, err = NewBtrfsReceive(metadata, *target)
 				if err != nil {
 					if errors.Is(err, btrfs.ErrReceiveParentMissing) || errors.Is(err, btrfs.ErrReceiveSnapshotExists) {
+						logf("%v", err)
 						writeErr(res, stdout, err, false)
 						continue
 					}
+					logf("%v", err)
 					writeErr(res, stdout, err, true)
 					return err
 				}
@@ -518,6 +529,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 			if metadata.CleanupTarget {
 				if target == nil {
 					err := fmt.Errorf("receive metadata does not contain a target path")
+					logf("%v", err)
 					writeErr(res, stdout, err, true)
 					return err
 				}

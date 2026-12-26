@@ -81,7 +81,7 @@ func readTransferChunk(reader io.Reader, buffer []byte) (int, bool, error) {
 func (s *BinarySender) Benchmark(payload []byte, blockSize int) error {
 	s.frameSequence = 1
 	for s.Sent < s.full_size {
-		fmt.Fprintf(os.Stderr, "\r\033[K%d / %d", s.Sent, s.full_size)
+		//fmt.Fprintf(os.Stderr, "\r\033[K%d / %d", s.Sent, s.full_size)
 		chunkSize := uint64(blockSize)
 		if remaining := uint64(s.full_size) - uint64(s.Sent); remaining < chunkSize {
 			chunkSize = remaining
@@ -97,11 +97,45 @@ func (s *BinarySender) Benchmark(payload []byte, blockSize int) error {
 		}
 		s.Sent = s.Sent + int64(chunkSize)
 		s.frameSequence++
+
+		retry := true
+		var response TransferFrame
+
+		for {
+			stdio.OutPrintf("Read response...\n")
+			response, err = ReadTransferFrame(s.remote_stream)
+			fmt.Fprintf(os.Stderr, "%d / %d Response: %v Err: %v\n", s.Sent, s.full_size, response, err)
+			if err != nil {
+				break
+			}
+			if response.Sequence != s.frameSequence {
+				if retry {
+					retry = false
+					continue
+				}
+				err = fmt.Errorf(
+					"receiver acknowledged frame %d, expected %d; sender and receiver binaries may use incompatible transfer protocols",
+					response.Sequence,
+					s.frameSequence,
+				)
+			}
+			if response.Type == TransferFrameEnd {
+				return err
+			}
+			break
+		}
 	}
 
 	if err := s.SendEndFrame(); err != nil {
 		return err
 	}
+
+	response, err := ReadTransferFrame(s.remote_stream)
+	if response.Type != TransferFrameEnd {
+		stdio.ErrPrintf("Didnt get end for my end :( err: %v", err)
+		return remote_error
+	}
+
 	return nil
 }
 
@@ -141,11 +175,11 @@ func (s *BinarySender) SendFrame() (final bool, err error) {
 
 	switch response.Type {
 	case TransferFrameErr:
-		stdio.OutPrintf("Got Error from remote!")
+		stdio.OutPrintf("Got Error from remote!\n")
 		err = remote_error
 		return
 	case TransferFrameEnd:
-		stdio.OutPrintf("Got Endframe from remote!")
+		stdio.OutPrintf("Got Endframe from remote!\n")
 		final = true
 		return
 	}
@@ -158,7 +192,7 @@ func (s *BinarySender) SendFrame() (final bool, err error) {
 
 	s.Sent = s.Sent + int64(ReceiveWritten)
 
-	stdio.OutPrintf("sendDataFrame() Sent %d Bytes with framesequence: %d\n", len(data), sequence)
+	stdio.OutPrintf("sendDataFrame() Sent %d Bytes with framesequence: %d\n", read, s.frameSequence)
 	return
 }
 

@@ -63,7 +63,6 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		Type:     TransferFrameResponse,
 		Sequence: frame.Sequence,
 	}
-	defer WriteTransferFrame(r.remote_stream, toSend)
 
 	FrameSequence = frame.Sequence
 	if frame.Sequence != r.expectedFrameSequence {
@@ -104,16 +103,18 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		}
 		if err != nil {
 			toSend.Type = TransferFrameErr
+			WriteTransferFrame(r.remote_stream, toSend)
 			return
 		}
 		if r.expectedFrameSequence == ^uint64(0) {
 			err = fmt.Errorf("transfer frame sequence exhausted")
 			toSend.Type = TransferFrameErr
+			WriteTransferFrame(r.remote_stream, toSend)
 			return
 		}
 		r.expectedFrameSequence++
 	case TransferFrameEnd:
-		stdio.OutPrintf("Ending Binary Transfer!")
+		stdio.OutPrintf("BR: Ending Binary Transfer!\n")
 		if r.benchmarkActive {
 			if r.benchmarkReceived != r.benchmarkExpected {
 				err = fmt.Errorf(
@@ -134,5 +135,7 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		r.benchmarkActive = false
 		toSend.Type = TransferFrameEnd
 	}
+	stdio.OutPrintf("BR: Write Transfer Frame %v\n", toSend)
+	WriteTransferFrame(r.remote_stream, toSend)
 	return
 }
