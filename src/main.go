@@ -295,7 +295,7 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 		}
 
 		stdio.OutPrintf("Try to list historys for %s\n", absPath)
-		hist := filehistory.NewHistory(config)
+		hist := filehistory.NewHistory(config, true)
 		l, err := hist.GetAllHistoryForFile(absPath)
 		if err != nil {
 			finished <- 100
@@ -310,7 +310,8 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
     IsTarget:   %v
     IsSnapshot: %v
     Created:    %v
-`, file.GetSpecialPath(), file.Path, file.IsBackup, file.IsSnap, file.Created)
+	Hash:       %x
+`, file.GetSpecialPath(), file.Path, file.IsBackup, file.IsSnap, file.Created, file.Hash)
 		}
 	default:
 		fmt.Fprintf(stderr, "unsupported mode %q\n", options.Mode)

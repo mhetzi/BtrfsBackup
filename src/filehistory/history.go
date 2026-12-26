@@ -2,7 +2,9 @@ package filehistory
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
@@ -21,6 +23,7 @@ type HistoryEntry struct {
 	IsBackup bool
 	fi       os.FileInfo
 	target   config.TargetConfig
+	Hash     string
 }
 
 func (he *HistoryEntry) GetSpecialPath() string {
@@ -31,12 +34,14 @@ func (he *HistoryEntry) GetSpecialPath() string {
 }
 
 type History struct {
-	cfg *config.Config
+	cfg    *config.Config
+	doHash bool
 }
 
-func NewHistory(cfg *config.Config) *History {
+func NewHistory(cfg *config.Config, enable_hashing bool) *History {
 	return &History{
-		cfg: cfg,
+		cfg:    cfg,
+		doHash: enable_hashing,
 	}
 }
 
@@ -65,13 +70,31 @@ func (h *History) GetHistoryFromSnapshots(absPath string) ([]HistoryEntry, error
 			stdio.ErrPrintf("Stat File %s failed %v\nTimestamp parsed %v\n", newAbsPath, err, ts)
 			continue
 		}
-		he = append(he, HistoryEntry{
+
+		heehee := HistoryEntry{
 			Path:     newAbsPath,
 			Created:  ts,
 			IsSnap:   true,
 			IsBackup: false,
 			fi:       fi,
-		})
+		}
+
+		if h.doHash {
+			f, err := os.Open(newAbsPath)
+			if err != nil {
+				stdio.ErrPrintf("Opening file for hashing failed: %v", err)
+			} else {
+				defer f.Close()
+				hasher := sha256.New()
+				if _, err := io.Copy(hasher, f); err != nil {
+					stdio.ErrPrintf("Error hashing: %v", err)
+				} else {
+					heehee.Hash = fmt.Sprintf("%x", hasher.Sum(nil))
+				}
+			}
+		}
+
+		he = append(he, heehee)
 	}
 	return he, err
 }

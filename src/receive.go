@@ -345,8 +345,8 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 		if binaryReceiver != nil {
 			var err error
 			res.FrameSequence, res.ReceiveWritten, res.TransferDone, res.TransferBytes, err = binaryReceiver.Process()
-			// logf("binary frame processed: frame=%d written=%d done=%t bytes=%d err=%v\n",
-			// 	res.FrameSequence, res.ReceiveWritten, res.TransferDone, res.TransferBytes, err)
+			logf("binary frame processed: frame=%d written=%d done=%t bytes=%d err=%v\n",
+				res.FrameSequence, res.ReceiveWritten, res.TransferDone, res.TransferBytes, err)
 			if err != nil {
 				writeErr(res, stdout, err, true)
 				logf("Error while Processing binaryFrame: %v", err)
@@ -367,11 +367,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					receiver = nil
 				}
 			}
-			if err := writeResponseEnvelope(stdout, res); err != nil {
-				return fmt.Errorf("write transfer frame response: %w", err)
-			}
 		} else {
-
 			metadata, err := getMetadata(stream)
 			if err == io.EOF {
 				if receiver != nil {
@@ -405,8 +401,9 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					writeErr(res, stdout, err, true)
 					return err
 				}
-				binaryReceiver = filetransfer.NewBinaryReceiver(stream, nil)
+				binaryReceiver = filetransfer.NewBinaryReceiver(stream, nil, os.Stdout)
 				binaryReceiver.SetToBenchmark(metadata.SizeBytes)
+				res.BinaryReady = true
 				if err := writeResponseEnvelope(stdout, res); err != nil {
 					return fmt.Errorf("write benchmark start response: %w", err)
 				}
@@ -494,9 +491,11 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					return err
 				}
 
-				binaryReceiver = filetransfer.NewBinaryReceiver(stream, receiver.streamPipeWrite)
+				binaryReceiver = filetransfer.NewBinaryReceiver(stream, receiver.streamPipeWrite, os.Stdout)
 				binaryReceiver.SetToTransfer()
 				stdio.OutPrintf("Switched to BinaryReceiver for %s\n", *metadata.Snapshot)
+
+				res.BinaryReady = true
 
 				if err := writeResponseEnvelope(stdout, res); err != nil {
 					return fmt.Errorf("write receive-start response: %w", err)

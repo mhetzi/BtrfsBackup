@@ -1,6 +1,7 @@
 package filetransfer
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
 	stdio "mhetzi/btrfsBackup/StdIo"
@@ -15,12 +16,10 @@ type BinaryReceiver struct {
 	benchmarkExpected      uint64
 	benchmarkReceived      uint64
 	benchmarkActive        bool
+	remote_stream          io.Writer
 }
 
-type BinarySender struct {
-}
-
-func NewBinaryReceiver(read io.Reader, write io.Writer) *BinaryReceiver {
+func NewBinaryReceiver(read io.Reader, write io.Writer, remote io.Writer) *BinaryReceiver {
 	return &BinaryReceiver{
 		expectedFrameSequence:  0,
 		binaryTransferActive:   false,
@@ -30,6 +29,7 @@ func NewBinaryReceiver(read io.Reader, write io.Writer) *BinaryReceiver {
 		benchmarkExpected:      0,
 		benchmarkReceived:      0,
 		benchmarkActive:        false,
+		remote_stream:          remote,
 	}
 }
 
@@ -59,6 +59,12 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		return
 	}
 
+	toSend := TransferFrame{
+		Type:     TransferFrameResponse,
+		Sequence: frame.Sequence,
+	}
+	defer WriteTransferFrame(r.remote_stream, toSend)
+
 	FrameSequence = frame.Sequence
 	if frame.Sequence != r.expectedFrameSequence {
 		return FrameSequence, 0, false, r.binaryTransferReceived, fmt.Errorf(
@@ -78,6 +84,7 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 				r.benchmarkReceived += uint64(len(frame.Payload))
 				r.binaryTransferReceived += uint64(len(frame.Payload))
 				ReceiveWritten = len(frame.Payload)
+				toSend.Payload = binary.BigEndian.AppendUint64(toSend.Payload, uint64(ReceiveWritten))
 			}
 		} else if r.write_stream == nil {
 			err = fmt.Errorf("received binary data without an active snapshot receive")
@@ -93,12 +100,15 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 			if err == nil {
 				r.binaryTransferReceived += uint64(written)
 			}
+			toSend.Payload = binary.BigEndian.AppendUint64(toSend.Payload, uint64(ReceiveWritten))
 		}
 		if err != nil {
+			toSend.Type = TransferFrameErr
 			return
 		}
 		if r.expectedFrameSequence == ^uint64(0) {
 			err = fmt.Errorf("transfer frame sequence exhausted")
+			toSend.Type = TransferFrameErr
 			return
 		}
 		r.expectedFrameSequence++
@@ -122,6 +132,7 @@ func (r *BinaryReceiver) Process() (FrameSequence uint64, ReceiveWritten int, Tr
 		TransferBytes = r.binaryTransferReceived
 		r.binaryTransferActive = false
 		r.benchmarkActive = false
+		toSend.Type = TransferFrameEnd
 	}
 	return
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	stdio "mhetzi/btrfsBackup/StdIo"
 )
 
 const (
@@ -15,6 +16,9 @@ const (
 	TransferFrameData byte = 1
 	// TransferFrameEnd explicitly terminates a transfer.
 	TransferFrameEnd byte = 2
+	// TransferFrameResponse from Receiver
+	TransferFrameResponse byte = 3
+	TransferFrameErr      byte = 4
 )
 
 // TransferFrame is a sequenced binary frame sent during an active transfer.
@@ -89,7 +93,7 @@ func validateTransferFrame(frameType byte, payloadLength int) error {
 		if payloadLength == 0 || payloadLength > MaxTransferFrameSize {
 			return fmt.Errorf("invalid transfer data frame length %d", payloadLength)
 		}
-	case TransferFrameEnd:
+	case TransferFrameEnd, TransferFrameResponse:
 		if payloadLength != 0 {
 			return fmt.Errorf("transfer end frame must be empty")
 		}
@@ -112,6 +116,42 @@ func writeAll(output io.Writer, data []byte) error {
 			return io.ErrShortWrite
 		}
 		data = data[n:]
+	}
+	return nil
+}
+
+func SendEndFrame(sequence uint64, writer io.Writer, reader io.Reader, expectedBytes uint64) error {
+	stdio.OutPrintf("Sending endframe! After %v Bytes.", expectedBytes)
+	if err := WriteTransferFrame(writer, TransferFrame{
+		Type:     TransferFrameEnd,
+		Sequence: sequence,
+	}); err != nil {
+		return err
+	}
+	retry := true
+	var response TransferFrame
+
+	for {
+		var err error = nil
+		response, err = ReadTransferFrame(reader)
+		if err != nil {
+			return err
+		}
+		if response.Sequence != sequence {
+			if retry {
+				retry = false
+				continue
+			}
+			return fmt.Errorf("receiver acknowledged end frame %d, expected %d", response.Sequence, sequence)
+		}
+		break
+	}
+	if response.Type != TransferFrameEnd {
+		return fmt.Errorf("receiver did not confirm successful transfer completion")
+	}
+	transferBytes := binary.BigEndian.Uint64(response.Payload)
+	if transferBytes != expectedBytes {
+		return fmt.Errorf("receiver completed %d bytes, sender sent %d", transferBytes, expectedBytes)
 	}
 	return nil
 }
