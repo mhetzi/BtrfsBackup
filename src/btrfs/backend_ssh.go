@@ -33,6 +33,7 @@ const ReceiveSnapshotExistsExitCode = 4
 
 var ErrReceiveParentMissing = errors.New("receive parent snapshot is missing")
 var ErrReceiveSnapshotExists = errors.New("receive snapshot already exists")
+var ErrBinaryNotDoneError = errors.New("receive not done with binary transfer")
 
 type ToReceiverMetadata struct {
 	Version         uint32              `json:"version"`
@@ -310,6 +311,15 @@ func (sb *SSHBackend) TransferSnapshot(snap SnapshotTransfer) (err error) {
 		sb.Cancel()
 		return err
 	}
+	response, err := sb.read_response()
+	if err != nil {
+		return err
+	}
+
+	if !response.TransferDone {
+		stdio.ErrPrintf("Benchmark done, but transfer not done?!?")
+		return ErrBinaryNotDoneError
+	}
 
 	if sb.reporter != nil {
 		sb.reporter.Transmitted[sb.target.Name] = append(
@@ -362,6 +372,16 @@ func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []by
 	sender.Close()
 	if err != nil {
 		return 0, err
+	}
+
+	response, err = sb.read_response()
+	if err != nil {
+		return 0, err
+	}
+
+	if !response.TransferDone {
+		stdio.ErrPrintf("Benchmark done, but transfer not done?!?")
+		return 0, ErrBinaryNotDoneError
 	}
 
 	return time.Since(started), nil

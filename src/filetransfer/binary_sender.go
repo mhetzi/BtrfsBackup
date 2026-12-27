@@ -28,14 +28,17 @@ type BinarySender struct {
 }
 
 func NewBinarySender(w io.Writer, r io.Reader, remote io.Reader, size int64, blockSize uint64) *BinarySender {
-	return &BinarySender{
+	b := make([]byte, blockSize)
+	sender := &BinarySender{
 		frameSequence: 1,
 		write_stream:  w,
 		read_stream:   r,
 		full_size:     size,
 		remote_stream: remote,
-		buffer:        make([]byte, 0, blockSize),
+		buffer:        b,
 	}
+	stdio.OutPrintf("NewBinarySender(%d, %d)\n", size, blockSize)
+	return sender
 }
 
 func NewFileBinarySender(w io.Writer, remote io.Reader, filePath string, blockSize uint64) (sender *BinarySender, err error) {
@@ -58,7 +61,7 @@ func NewFileBinarySender(w io.Writer, remote io.Reader, filePath string, blockSi
 		readFile:      f,
 		full_size:     fi.Size(),
 		remote_stream: remote,
-		buffer:        make([]byte, 0, blockSize),
+		buffer:        make([]byte, blockSize),
 	}
 	return
 }
@@ -81,7 +84,7 @@ func readTransferChunk(reader io.Reader, buffer []byte) (int, bool, error) {
 func (s *BinarySender) Benchmark(payload []byte, blockSize int) error {
 	s.frameSequence = 1
 	for s.Sent < s.full_size {
-		//fmt.Fprintf(os.Stderr, "\r\033[K%d / %d", s.Sent, s.full_size)
+		stdio.OutPrintf("\r\033[K%d / %d", s.Sent, s.full_size)
 		chunkSize := uint64(blockSize)
 		if remaining := uint64(s.full_size) - uint64(s.Sent); remaining < chunkSize {
 			chunkSize = remaining
@@ -101,9 +104,8 @@ func (s *BinarySender) Benchmark(payload []byte, blockSize int) error {
 		var response TransferFrame
 
 		for {
-			stdio.OutPrintf("Read response...\n")
 			response, err = ReadTransferFrame(s.remote_stream)
-			stdio.OutPrintf("%d / %d Response: %v Err: %v\n", s.Sent, s.full_size, response, err)
+			//stdio.OutPrintf("%d / %d Response: %v Err: %v\n", s.Sent, s.full_size, response, err)
 			if err != nil {
 				break
 			}
@@ -148,7 +150,9 @@ func (s *BinarySender) Benchmark(payload []byte, blockSize int) error {
 }
 
 func (s *BinarySender) SendFrame() (final bool, err error) {
+	//stdio.OutPrintf("BinarySender.SendFrame()\n")
 	read, final, err := readTransferChunk(s.read_stream, s.buffer)
+	//stdio.OutPrintf("BinarySender.SendFrame() read: %d, final: %t, buff_size: %d, err: %v\n", read, final, len(s.buffer), err)
 	if err != nil {
 		return
 	}
@@ -207,7 +211,7 @@ func (s *BinarySender) SendFrame() (final bool, err error) {
 	s.Sent = s.Sent + int64(ReceiveWritten)
 	s.frameSequence++
 
-	stdio.OutPrintf("sendDataFrame() Sent %d Bytes with framesequence: %d\n", read, s.frameSequence)
+	//stdio.OutPrintf("sendDataFrame() Sent %d Bytes with framesequence: %d\n", read, s.frameSequence)
 	return
 }
 

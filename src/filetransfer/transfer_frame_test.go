@@ -6,8 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 )
+
+func TestBinarySenderBufferHasReadLength(t *testing.T) {
+	sender := NewBinarySender(io.Discard, strings.NewReader("snapshot"), strings.NewReader(""), 8, 4)
+	if len(sender.buffer) != 4 {
+		t.Fatalf("sender buffer length = %d, want 4", len(sender.buffer))
+	}
+	read, final, err := readTransferChunk(sender.read_stream, sender.buffer)
+	if err != nil || final || read != 4 || string(sender.buffer[:read]) != "snap" {
+		t.Fatalf("first read = (%d, %t, %v), bytes %q", read, final, err, sender.buffer[:read])
+	}
+}
 
 func TestTransferFrameRoundTrip(t *testing.T) {
 	var wire bytes.Buffer
