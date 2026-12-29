@@ -233,7 +233,7 @@ func (c *Config) ExclusiveTargets() bool {
 
 func (c *Config) SaveConfig() (err error) {
 	os.Rename(c.configPath, c.configPath+".bak")
-	file, err := os.OpenFile(c.configPath, os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(c.configPath, os.O_CREATE|os.O_WRONLY, 0o640)
 	if err != nil {
 		os.Rename(c.configPath+".bak", c.configPath)
 		return fmt.Errorf("Opening config file %s failed!: %w", c.configPath, err)
