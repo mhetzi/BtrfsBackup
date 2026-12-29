@@ -212,7 +212,7 @@ func logReceiveError(err error) {
 	}
 }
 
-func runReceiveMode(options CLIOptions, c *config.Config) error {
+func runReceiveMode(options config.CLIOptions, c *config.Config) error {
 	stderr := stdio.GetStderr()
 
 	if c != nil {
@@ -324,6 +324,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 	var targetLock *flock.Flock
 
 	var binaryReceiver *filetransfer.BinaryReceiver = nil
+	var binarySender *filetransfer.BinarySender = nil
 
 	defer func() {
 		if receiver != nil {
@@ -367,6 +368,27 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					}
 					receiver = nil
 				}
+			} else {
+				continue
+			}
+		} else if binarySender != nil {
+			final, err := binarySender.SendFrame()
+			if final {
+				stdio.OutPrintf("BS: SendFrame(): Final packet sent!\n")
+				if err := binarySender.SendEndFrame(); err != nil {
+					stdio.ErrPrintf("BS: SendFrame(): Final packet endframe: %v\n", err)
+					logf("BS: SendFrame(): Final packet endframe: %v\n", err)
+
+				}
+				binarySender.Close()
+				binarySender = nil
+			} else if err != nil {
+				str := fmt.Sprintf("BS: SendFrame(): %v\n", err)
+				stdio.ErrPrintf(str)
+				logf(str)
+				res.Error = str
+				binarySender.SendEndFrame()
+				binarySender = nil
 			} else {
 				continue
 			}
@@ -444,6 +466,25 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					logf("lsSnapshots: %v\n", err)
 					writeErr(res, stdout, err, true)
 					return err
+				}
+			}
+
+			if metadata.GetFile != "" {
+				if err := validateRestrictedPath(target.Path, metadata.GetFile); err != nil {
+					res.BinaryReady = false
+					res.Error = fmt.Sprintf("GetFile: %d not in target %d", metadata.GetFile, target.Path)
+				} else {
+					blockSize := metadata.UseBuffer
+					if blockSize < 100 {
+						blockSize = btrfs.MaxTransferChunkSize
+					}
+					if blockSize > btrfs.MaxTransferChunkSize {
+						blockSize = btrfs.MaxTransferChunkSize
+					}
+					var fileSize int64
+					binarySender, err, fileSize = filetransfer.NewFileBinarySender(os.Stdout, stream, metadata.GetFile, uint64(blockSize))
+					res.TransferBytes = uint64(fileSize)
+					res.BinaryReady = true
 				}
 			}
 

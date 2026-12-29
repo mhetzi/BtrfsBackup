@@ -10,9 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
-	"unicode"
 )
 
 /* Returns subvolume that was snapshoted, the snapshot of subvolume */
@@ -25,7 +23,7 @@ func createSnapshot(volume config.Volume, label string) (subvolume string, snaps
 		return "", "", fmt.Errorf("subvolume path is empty")
 	}
 	if label != "" {
-		if err := validateSnapshotLabel(label); err != nil {
+		if err := config.ValidateSnapshotLabel(label); err != nil {
 			return "", "", err
 		}
 	}
@@ -49,46 +47,22 @@ func createSnapshot(volume config.Volume, label string) (subvolume string, snaps
 	return subvolume, snapshot, nil
 }
 
-func validateSnapshotLabel(label string) error {
-	if label == "" {
-		return fmt.Errorf("snapshot label must not be empty")
-	}
-	if label == "." || label == ".." || strings.HasPrefix(label, ".") || strings.HasSuffix(label, ".") ||
-		strings.IndexFunc(label, func(character rune) bool {
-			return !unicode.IsLetter(character) &&
-				!unicode.IsDigit(character) &&
-				character != '.' &&
-				character != '-' &&
-				character != '_'
-		}) >= 0 {
-		return fmt.Errorf("invalid snapshot label %q: use letters, digits, dots, hyphens, and underscores", label)
-	}
-	return nil
-}
-
 func cacheSnapshotSizeDiff(volume config.Volume, snapshot string, hostSpawn bool, force_cache bool, ctx context.Context) error {
 	stderr := stdio.GetStderr()
 	stdout := stdio.GetStdout()
 	parent, err := btrfs.LatestSnapshotFromDir(volume.SnapshotDir, snapshot, filepath.Base(volume.SubvolPath))
-	args := []string{}
 	if err != nil {
 		return err
 	}
 	if parent == "" && !force_cache {
 		fmt.Println("SizeCache: No Parent!")
 		return nil
-	} else if parent != "" {
-		args = append(args, "-p", parent)
 	}
-	args = append(args, snapshot)
 
 	counter := btrfs.NewCounter(stdout, stderr, hostSpawn, ctx)
+	counter.Start(parent, snapshot, nil)
+	defer counter.Wait()
 
-	command, err := counter.BtrfsSendCommand(args)
-	if err != nil {
-		return fmt.Errorf("create btrfs send command: %w", err)
-	}
-	fmt.Fprintf(stdout, "Creating Size cache running: %v. \n", command.Args)
 	if updateSnapshotName(fmt.Sprintf("Generating Size Diff for :%s", volume.SubvolPath)) {
 		if tuiAppState != nil {
 			counter.SetPrinter(tuiAppState.TuiCountProgressPrinter)
@@ -96,18 +70,13 @@ func cacheSnapshotSizeDiff(volume config.Volume, snapshot string, hostSpawn bool
 			counter.SetPrinter(unixState.TuiCountProgressPrinter)
 		}
 	}
-	command.Stderr = stderr
 
-	if err := command.Start(); err != nil {
-		return fmt.Errorf("start btrfs diff: %w", err)
-	}
 	diff, parseErr := counter.CountChangedBytes()
 	if parseErr != nil {
-		_ = command.Process.Kill()
-		_ = command.Wait()
+		counter.Abort()
 		return fmt.Errorf("parse btrfs diff: %w", parseErr)
 	}
-	if err := command.Wait(); err != nil {
+	if err := counter.Wait(); err != nil {
 		return fmt.Errorf("btrfs diff: %w", err)
 	}
 	cachePath := snapshot + ".size"

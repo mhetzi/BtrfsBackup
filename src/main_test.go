@@ -91,7 +91,7 @@ func TestParseCLISnapshotLabel(t *testing.T) {
 
 func TestPrintUsage(t *testing.T) {
 	var output bytes.Buffer
-	if err := printUsage(&output); err != nil {
+	if err := PrintUsage(&output); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Usage:", "--help, -h", "--receive", "--monitor", "--benchmark", "--label text", "--generate-authorized-key", "<btrfs send arguments>"} {

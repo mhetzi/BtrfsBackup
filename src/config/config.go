@@ -1,8 +1,8 @@
 package config
 
 import (
+	"errors"
 	"fmt"
-	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/sysd"
 	"os"
 	"path"
@@ -11,6 +11,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+var VolumeNotFoundErr = errors.New("Volume not found")
+var TargetNotFoundErr = errors.New("Target not found")
 
 type ReceiveConfig struct {
 	ExclusiveTargets bool    `yaml:"exclusive_targets"`
@@ -98,6 +101,22 @@ func (v *Volume) GetLastPushedSnapshot(t TargetConfig) string {
 	return data
 }
 
+func (v *Volume) Is(volumeName string) bool {
+	return strings.Contains(v.SubvolPath, volumeName)
+}
+
+func (v *Volume) GetVolumeConfig() VolumeConfig {
+	return VolumeConfig{
+		CompressStream:   v.CompressStream,
+		CacheSizeDiff:    v.CacheSizeDiff,
+		ExclusiveTargets: false,
+		RetainTarget:     v.RetainTarget,
+		RetainTargetMin:  v.RetainTargetMin,
+		Prefix:           v.GetPrefix(),
+		VolumePath:       v.SubvolPath,
+	}
+}
+
 // VolumeConfig holds volume-specific configuration needed for transfers
 type VolumeConfig struct {
 	CompressStream   bool
@@ -128,20 +147,32 @@ type Config struct {
 	SaveReportPath string                   `yaml:"save_report_path,omitempty"`
 }
 
-func (c *Config) FindVolumeForPath(absPath string) *Volume {
+func (c *Config) FindVolumeForPath(absPath string) (*Volume, error) {
 	for _, v := range c.Volumes {
 		if strings.Contains(absPath, v.SubvolPath) {
-			return &v
+			return &v, nil
 		}
 	}
-	return nil
+	return nil, fmt.Errorf("config.FindVolumeForPath(%s) failed: %w", absPath, VolumeNotFoundErr)
 }
 
-func (c *Config) GetTarget(name string) (target *TargetConfig) {
+func (c *Config) GetVolumeFromName(name string) (*Volume, error) {
+	for i, v := range c.Volumes {
+		if strings.Contains(v.SubvolPath, name) {
+			return &c.Volumes[i], nil
+		}
+	}
+	return nil, fmt.Errorf("config.GetVolumeFromName(%s) failed: %w", name, VolumeNotFoundErr)
+}
+
+func (c *Config) GetTarget(name string) (target *TargetConfig, err error) {
 	target = nil
+	err = TargetNotFoundErr
+
 	for _, t := range c.Targets {
 		if t.Name == name {
 			target = &t
+			err = nil
 			break
 		}
 	}
@@ -177,7 +208,7 @@ func (c *Config) GetRetainForVolume(vol Volume) (retainSnaps, retainSnapsMin Ret
 }
 
 func (c *Config) GetRetainTargetForVolume(vol Volume, targetName string) (retainTarget, retainTargetMin RetainString) {
-	target := c.GetTarget(targetName)
+	target, _ := c.GetTarget(targetName)
 	if target != nil && target.RetainTarget != "" {
 		retainTarget = target.RetainTarget
 	} else if vol.RetainTarget != "" {
@@ -258,10 +289,10 @@ func LoadConfig(filename string) (*Config, error) {
 			LastPushedSnapshot: make(map[string]string, 1),
 		}
 		if volume.TargetName != nil {
-			stdio.ErrPrintf("Parsed Targetname: %s\n", *volume.TargetName)
+			// stdio.ErrPrintf("Parsed Targetname: %s\n", *volume.TargetName)
 			config.Volumes[index].TargetNames = []string{*volume.TargetName}
 		} else if volume.TargetNames != nil {
-			stdio.ErrPrintf("Parsed Targetnames: %s\n", *volume.TargetNames)
+			// stdio.ErrPrintf("Parsed Targetnames: %s\n", *volume.TargetNames)
 			config.Volumes[index].TargetNames = *volume.TargetNames
 		}
 		if volume.CompressStream != nil {

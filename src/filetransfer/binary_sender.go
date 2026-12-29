@@ -41,7 +41,7 @@ func NewBinarySender(w io.Writer, r io.Reader, remote io.Reader, size int64, blo
 	return sender
 }
 
-func NewFileBinarySender(w io.Writer, remote io.Reader, filePath string, blockSize uint64) (sender *BinarySender, err error) {
+func NewFileBinarySender(w io.Writer, remote io.Reader, filePath string, blockSize uint64) (sender *BinarySender, err error, fileSize int64) {
 	sender = nil
 
 	f, err := os.Open(filePath)
@@ -53,6 +53,8 @@ func NewFileBinarySender(w io.Writer, remote io.Reader, filePath string, blockSi
 	if err != nil {
 		return
 	}
+
+	fileSize = fi.Size()
 
 	sender = &BinarySender{
 		frameSequence: 1,

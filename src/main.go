@@ -5,7 +5,6 @@ import (
 	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/anzeiger"
 	"mhetzi/btrfsBackup/btrfs"
@@ -17,89 +16,9 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
-
-type Mode string
-
-const (
-	ModeCounting  Mode = "counting"
-	ModeSnapshot  Mode = "snapshot"
-	ModeClean     Mode = "clean"
-	ModeBackup    Mode = "backup"
-	ModeAll       Mode = "all"
-	ModeReceive   Mode = "receive"
-	ModeBenchmark Mode = "benchmark"
-	ModeTuiTest   Mode = "tui-test"
-	ModeAuthKey   Mode = "auth-key"
-	ModeMonitor   Mode = "monitor"
-	ModeFindFile  Mode = "findFile"
-)
-
-type TuiMode uint8
-
-const (
-	TuiNone TuiMode = iota
-	TuiSame
-	TuiTest
-	TuiRemote
-)
-
-type CLIOptions struct {
-	Mode          Mode
-	ConfigFile    string
-	TargetName    string
-	SnapshotLabel string
-	RestrictPath  string
-	PublicKeyFile string
-	HostSpawn     bool
-	ForceCache    bool
-	Help          bool
-	SendArgs      []string
-	SkipLocked    bool
-	runTUI        TuiMode
-	FullBackup    bool
-	FindFile      string
-}
-
-const cliUsage = `Usage:
-  btrfsBackup [options] <btrfs send arguments>
-  btrfsBackup [--config file] [--snapshot|--backup|--clean|--all]
-  btrfsBackup --snapshot --label name [--config file]
-  btrfsBackup --benchmark --target name [--config file]
-  btrfsBackup --receive [--host-spawn] [--restrict path]
-  btrfsBackup --monitor [--config file]
-  btrfsBackup --generate-authorized-key --restrict path --public-key file
-  btrfsBackup --tui-test
-
-Options:
-  --help, -h       Show this help
-  --config file    Use the specified configuration file
-  --snapshot       Create snapshots
-  --label text     Append a filename-safe label to snapshots created by --snapshot or --all
-  --backup         Send snapshots to configured targets
-  --clean          Remove old snapshots
-  --all, --both    Create snapshots, back them up, and clean old snapshots
-  --skip-locked    Skip locked snapshots when --all or --clean is used [only local targets]
-  --full		   Dont Skip to latest Snapshot pair when --all or --backup is used
-  --receive        Receive a snapshot stream
-  --monitor        Show progress from a configured background backup
-  --benchmark      Benchmark SSH block sizes (up to 2 GiB per size)
-  --target name    Select the target for backup or benchmark
-  --restrict path  Restrict the receive destination path
-  --generate-authorized-key
-                   Generate a forced-command authorized_keys line
-  --public-key file
-                   Public SSH key file (.pub) used by the generator
-  --host-spawn     Run btrfs commands through host spawning
-  --force-cache    Regenerate snapshot size caches
-  --tui            Show the terminal UI
-  --tui-test       Run the terminal UI test
-  --find		   Find [FILE] in Snapshots and Backups
-
-When counting changes, remaining arguments are passed to ` + "`btrfs send`" + `.
-PROTO_VERSION: %d
-`
 
 var tuiAppState *anzeiger.TuiAppState = nil
 var unixState *anzeiger.UnixServer = nil
@@ -125,19 +44,19 @@ func main() {
 func runMain() int {
 	stdout := stdio.GetStdout()
 	stderr := stdio.GetStderr()
-	options, err := parseCLIArgs(os.Args[1:])
+	options, err := config.ParseCLIArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	if options.Help {
-		if err := printUsage(os.Stdout); err != nil {
+		if err := config.PrintUsage(os.Stdout, btrfs.PROTO_VER); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
 		return 0
 	}
-	if options.Mode == ModeAuthKey {
+	if options.Mode == config.ModeAuthKey {
 		line, err := generateAuthorizedKeyLine(options.RestrictPath, options.PublicKeyFile)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -146,13 +65,13 @@ func runMain() int {
 		fmt.Fprintln(os.Stdout, line)
 		return 0
 	}
-	if options.Mode == ModeMonitor {
-		config, err := config.LoadConfig(options.ConfigFile)
+	if options.Mode == config.ModeMonitor {
+		cfg, err := config.LoadConfig(options.ConfigFile)
 		if err != nil {
 			fmt.Fprintf(stderr, "Loading Config %s failed: %v\n", options.ConfigFile, err)
 			return 1
 		}
-		if err := anzeiger.RunMonitor(config.ProgressReportSock); err != nil {
+		if err := anzeiger.RunMonitor(cfg.ProgressReportSock); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -168,27 +87,27 @@ func runMain() int {
 		defer LogindInhibitor.Close()
 	}
 
-	config, err := config.LoadConfig(options.ConfigFile)
+	cfg, err := config.LoadConfig(options.ConfigFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "Loading Config %s failed! Err: %v", options.ConfigFile, err)
 	}
 
-	if options.Mode != ModeReceive && options.Mode != ModeBenchmark {
+	if options.Mode != config.ModeReceive && options.Mode != config.ModeBenchmark {
 		end_report = report.NewReport()
 		defer end_report.PrintReport(stdout)
-		if config != nil && config.SaveReportPath != "" {
-			defer end_report.ExportReport(config.SaveReportPath)
+		if cfg != nil && cfg.SaveReportPath != "" {
+			defer end_report.ExportReport(cfg.SaveReportPath)
 		}
 	}
 
-	if options.Mode != ModeReceive && options.runTUI == TuiSame {
+	if options.Mode != config.ModeReceive && options.RunTUI == config.TuiSame {
 		tuiAppState = anzeiger.CreateAppState(&Btrfs_send_progress_callbacks)
 		if tuiAppState != nil {
 			go tuiAppState.Loop()
 		}
-	} else if options.Mode != ModeReceive && config != nil && config.ProgressReportSock != "" {
-		options.runTUI = TuiRemote
-		us, err := anzeiger.NewUnixServer(config.ProgressReportSock, &Btrfs_send_progress_callbacks)
+	} else if options.Mode != config.ModeReceive && cfg != nil && cfg.ProgressReportSock != "" {
+		options.RunTUI = config.TuiRemote
+		us, err := anzeiger.NewUnixServer(cfg.ProgressReportSock, &Btrfs_send_progress_callbacks)
 		if err != nil {
 			fmt.Fprintf(stderr, "Creating UnixSocketServer failed! Err: %v\n", err)
 			return 1
@@ -199,7 +118,7 @@ func runMain() int {
 	btrfs_context, btrfs_cancel := context.WithCancel(context.Background())
 	btrfs_done := make(chan int, 1)
 
-	go runMode(options, config, btrfs_context, btrfs_done)
+	go runMode(options, cfg, btrfs_context, btrfs_done)
 
 	exitCode := 0
 exit_loop:
@@ -233,12 +152,12 @@ exit_loop:
 	return exitCode
 }
 
-func runMode(options CLIOptions, config *config.Config, ctx context.Context, finished chan<- int) {
+func runMode(options config.CLIOptions, cfg *config.Config, ctx context.Context, finished chan<- int) {
 	stderr := stdio.GetStderr()
 	stdout := stdio.GetStdout()
 
 	switch options.Mode {
-	case ModeCounting:
+	case config.ModeCounting:
 		_, err := btrfs.UUIDForPath("")
 		if err != nil {
 			finished <- 3
@@ -252,14 +171,14 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 			return
 		}
 		fmt.Fprintf(stdout, "Changed bytes: %s\n", btrfs.FormatBytes(changed))
-	case ModeSnapshot, ModeClean, ModeBackup, ModeAll:
-		if err := runSnapshotMode(options, config, ctx); err != nil {
+	case config.ModeSnapshot, config.ModeClean, config.ModeBackup, config.ModeAll:
+		if err := runSnapshotMode(options, cfg, ctx); err != nil {
 			fmt.Fprintln(stderr, err)
 			finished <- 1
 			return
 		}
-	case ModeReceive:
-		if err := runReceiveMode(options, config); err != nil {
+	case config.ModeReceive:
+		if err := runReceiveMode(options, cfg); err != nil {
 			fmt.Fprintln(stderr, err)
 			if errors.Is(err, btrfs.ErrReceiveParentMissing) {
 				finished <- btrfs.ReceiveParentMissingExitCode
@@ -275,17 +194,17 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 			finished <- 0
 			return
 		}
-	case ModeBenchmark:
-		if err := runTransferBenchmark(options, config, ctx); err != nil {
+	case config.ModeBenchmark:
+		if err := runTransferBenchmark(options, cfg, ctx); err != nil {
 			fmt.Fprintln(stderr, err)
 			finished <- 1
 			return
 		}
-	case ModeTuiTest:
+	case config.ModeTuiTest:
 		anzeiger.DoTuiTest()
 		finished <- 0
 		return
-	case ModeFindFile:
+	case config.ModeFindFile:
 		absPath, err := filepath.Abs(options.FindFile)
 
 		if err != nil {
@@ -295,7 +214,7 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 		}
 
 		stdio.OutPrintf("Try to list historys for %s\n", absPath)
-		hist := filehistory.NewHistory(config, true)
+		hist := filehistory.NewHistory(cfg, true)
 		l, err := hist.GetAllHistoryForFile(absPath)
 		if err != nil {
 			finished <- 100
@@ -303,16 +222,24 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 			return
 		}
 		for _, file := range l {
-			stdio.OutPrintf(
-				`
-  - Path:       %s
-    Full Path:  %s
-    IsTarget:   %v
-    IsSnapshot: %v
-    Created:    %v
-	Hash:       %x
-`, file.GetSpecialPath(), file.Path, file.IsBackup, file.IsSnap, file.Created, file.Hash)
+			file.ToStdout()
 		}
+	case config.ModeFindDeleted:
+		stdio.OutPrintf("Getting Deleted Files...\n")
+
+		history := filehistory.NewHistory(cfg, false)
+		l, err := history.GetDeletedFromSnaps(options.VolumeName, options.DeletedIndex, options.Exclude)
+		if err != nil {
+			finished <- 100
+			stdio.ErrPrintf("--deleted \"%d\" --target \"%s\" ! Err: %v\n", options.DeletedIndex, options.VolumeName, err)
+			return
+		}
+		for _, file := range l {
+			file.ToStdout()
+		}
+	case config.ModeListSnapshots:
+		history := filehistory.NewHistory(cfg, false)
+		history.ListSnapshots(options.VolumeName, options.TargetName)
 	default:
 		fmt.Fprintf(stderr, "unsupported mode %q\n", options.Mode)
 		finished <- 2
@@ -321,168 +248,7 @@ func runMode(options CLIOptions, config *config.Config, ctx context.Context, fin
 	finished <- 0
 }
 
-func printUsage(w io.Writer) error {
-	_, err := fmt.Fprintf(w, cliUsage, btrfs.PROTO_VER)
-	return err
-}
-
-func parseCLIArgs(args []string) (CLIOptions, error) {
-	options := CLIOptions{
-		Mode:       ModeCounting,
-		ConfigFile: "/etc/btrfsBackup/config.yaml",
-		SendArgs:   make([]string, 0, len(args)),
-		runTUI:     TuiNone,
-	}
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		if arg == "--host-spawn" {
-			options.HostSpawn = true
-			continue
-		}
-		switch arg {
-		case "--force-cache":
-			options.ForceCache = true
-			continue
-		case "--help", "-h":
-			options.Help = true
-			continue
-		case "--snapshot":
-			options.Mode = ModeSnapshot
-			continue
-		case "--clean":
-			options.Mode = ModeClean
-			continue
-		case "--both":
-			options.Mode = ModeAll
-			continue
-		case "--all", "-a":
-			options.Mode = ModeAll
-			continue
-		case "--backup", "-b":
-			options.Mode = ModeBackup
-			continue
-		case "--receive":
-			options.Mode = ModeReceive
-			continue
-		case "--benchmark":
-			options.Mode = ModeBenchmark
-			continue
-		case "--monitor":
-			options.Mode = ModeMonitor
-			continue
-		case "--generate-authorized-key":
-			options.Mode = ModeAuthKey
-			continue
-		case "--public-key":
-			if index+1 >= len(args) {
-				return CLIOptions{}, errors.New("missing public key file")
-			}
-			index++
-			options.PublicKeyFile = args[index]
-			continue
-		case "--target", "-t":
-			if index+1 >= len(args) {
-				return CLIOptions{}, errors.New("missing target name")
-			}
-			index++
-			options.TargetName = args[index]
-			continue
-		case "--label", "-l":
-			if index+1 >= len(args) {
-				return CLIOptions{}, errors.New("missing snapshot label")
-			}
-			index++
-			if err := validateSnapshotLabel(args[index]); err != nil {
-				return CLIOptions{}, err
-			}
-			options.SnapshotLabel = args[index]
-			continue
-		case "--restrict":
-			if index+1 >= len(args) {
-				return CLIOptions{}, errors.New("missing restrict path")
-			}
-			index++
-			options.RestrictPath = args[index]
-			continue
-		case "--config":
-			if index+1 >= len(args) {
-				return CLIOptions{Help: true}, errors.New("usage: btrfsBackup [--config file] [--snapshot|--backup|--clean|--all]")
-			}
-			index++
-			options.ConfigFile = args[index]
-			continue
-		case "--tui":
-			options.runTUI = TuiSame
-			continue
-		case "--tui-test":
-			options.runTUI = TuiTest
-			options.Mode = ModeTuiTest
-			continue
-		case "--skip-locked":
-			options.SkipLocked = true
-			continue
-		case "--full", "-f":
-			options.FullBackup = true
-			continue
-		case "--find":
-			if index+1 >= len(args) {
-				return CLIOptions{Help: true}, errors.New("usage: btrfsBackup --find file")
-			}
-			index++
-			options.FindFile = args[index]
-			options.Mode = ModeFindFile
-			continue
-		}
-		options.SendArgs = append(options.SendArgs, arg)
-	}
-
-	if options.Help {
-		return options, nil
-	}
-
-	if options.Mode == ModeReceive {
-		if len(options.SendArgs) != 0 {
-			return CLIOptions{Help: true}, errors.New("usage: btrfsBackup --receive [--host-spawn]")
-		}
-		return options, nil
-	}
-	if options.Mode == ModeAuthKey {
-		if options.RestrictPath == "" {
-			return CLIOptions{Help: true}, errors.New("--generate-authorized-key requires --restrict path")
-		}
-		if options.PublicKeyFile == "" {
-			return CLIOptions{Help: true}, errors.New("--generate-authorized-key requires --public-key file")
-		}
-		if len(options.SendArgs) != 0 {
-			return CLIOptions{Help: true}, errors.New("--generate-authorized-key does not accept positional arguments")
-		}
-		return options, nil
-	}
-	if options.Mode == ModeMonitor {
-		if len(options.SendArgs) != 0 {
-			return CLIOptions{Help: true}, errors.New("--monitor does not accept positional arguments")
-		}
-		return options, nil
-	}
-	if options.Mode == ModeBenchmark && options.TargetName == "" {
-		return CLIOptions{Help: true}, errors.New("--benchmark requires --target name")
-	}
-	if options.SnapshotLabel != "" && options.Mode != ModeSnapshot && options.Mode != ModeAll {
-		return CLIOptions{Help: true}, errors.New("--label requires --snapshot or --all")
-	}
-	if options.Mode != ModeCounting {
-		if len(options.SendArgs) != 0 {
-			return CLIOptions{Help: true}, errors.New("this mode does not accept btrfs send arguments")
-		}
-		return options, nil
-	}
-	if len(options.SendArgs) == 0 {
-		return CLIOptions{Help: true}, errors.New("usage: btrfsBackup [--host-spawn] <send arguments>")
-	}
-	return options, nil
-}
-
-func runTransferBenchmark(options CLIOptions, c *config.Config, ctx context.Context) (resultErr error) {
+func runTransferBenchmark(options config.CLIOptions, c *config.Config, ctx context.Context) (resultErr error) {
 	stderr := stdio.GetStderr()
 	stdout := stdio.GetStdout()
 
@@ -587,15 +353,18 @@ func runTransferBenchmark(options CLIOptions, c *config.Config, ctx context.Cont
 	return nil
 }
 
-func runSnapshotMode(options CLIOptions, config *config.Config, ctx context.Context) error {
+func runSnapshotMode(options config.CLIOptions, cfg *config.Config, ctx context.Context) error {
 	stderr := stdio.GetStderr()
 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	for idx, volume := range config.Volumes {
+	for idx, volume := range cfg.Volumes {
+		if options.VolumeName != "" && !strings.Contains(volume.SubvolPath, options.VolumeName) {
+			continue
+		}
 		switch options.Mode {
-		case ModeSnapshot:
+		case config.ModeSnapshot:
 			updateSnapshotName(fmt.Sprintf("Create Snapshot for :%s", volume.SubvolPath))
 			_, snapshot, err := createSnapshot(volume, options.SnapshotLabel)
 			if err != nil {
@@ -613,18 +382,18 @@ func runSnapshotMode(options CLIOptions, config *config.Config, ctx context.Cont
 					return err
 				}
 			}
-		case ModeBackup:
-			if err := backupSnapshot(config, &config.Volumes[idx], options, ctx); err != nil {
+		case config.ModeBackup:
+			if err := backupSnapshot(cfg, &cfg.Volumes[idx], options, ctx); err != nil {
 				return err
 			}
-		case ModeClean:
-			if err := btrfs.CleanOldSnaps(config, volume, updateSnapshotName, end_report); err != nil {
+		case config.ModeClean:
+			if err := btrfs.CleanOldSnaps(cfg, volume, updateSnapshotName, end_report); err != nil {
 				return err
 			}
-			if err := cleanVolumeTargets(config, volume, options, ctx); err != nil {
+			if err := cleanVolumeTargets(cfg, volume, options, ctx); err != nil {
 				return err
 			}
-		case ModeAll:
+		case config.ModeAll:
 			updateSnapshotName(fmt.Sprintf("Create Snapshot for :%s", volume.SubvolPath))
 			_, snapshot, err := createSnapshot(volume, options.SnapshotLabel)
 			if err != nil {
@@ -643,18 +412,18 @@ func runSnapshotMode(options CLIOptions, config *config.Config, ctx context.Cont
 			}
 		}
 	}
-	for idx, volume := range config.Volumes {
+	for idx, volume := range cfg.Volumes {
 		switch options.Mode {
-		case ModeAll:
-			if err := backupSnapshot(config, &config.Volumes[idx], options, ctx); err != nil {
+		case config.ModeAll:
+			if err := backupSnapshot(cfg, &cfg.Volumes[idx], options, ctx); err != nil {
 				fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
 				return err
 			}
-			if err := btrfs.CleanOldSnaps(config, volume, updateSnapshotName, end_report); err != nil {
+			if err := btrfs.CleanOldSnaps(cfg, volume, updateSnapshotName, end_report); err != nil {
 				fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
 				return err
 			}
-			if err := cleanVolumeTargets(config, volume, options, ctx); err != nil {
+			if err := cleanVolumeTargets(cfg, volume, options, ctx); err != nil {
 				fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
 				return err
 			}
@@ -663,7 +432,7 @@ func runSnapshotMode(options CLIOptions, config *config.Config, ctx context.Cont
 	return nil
 }
 
-func cleanVolumeTargets(config *config.Config, volume config.Volume, options CLIOptions, ctx context.Context) error {
+func cleanVolumeTargets(config *config.Config, volume config.Volume, options config.CLIOptions, ctx context.Context) error {
 	stdout := stdio.GetStdout()
 	fmt.Fprintf(stdout, "cleanVolumeTarget(): \n")
 
@@ -712,7 +481,7 @@ func cleanVolumeTargets(config *config.Config, volume config.Volume, options CLI
 	return nil
 }
 
-func backupSnapshot(config *config.Config, volume *config.Volume, options CLIOptions, ctx context.Context) error {
+func backupSnapshot(config *config.Config, volume *config.Volume, options config.CLIOptions, ctx context.Context) error {
 	stderr := stdio.GetStderr()
 	stdout := stdio.GetStdout()
 	defer func() {

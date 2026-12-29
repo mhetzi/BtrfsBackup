@@ -44,6 +44,8 @@ type TransferBackend interface {
 	GetVersion() (uint32, error)
 	GetFileHistories(target_path, prefix, relativPath string) ([]FileEntry, error)
 	GetFile(abs_path string, copyFile *os.File) error
+	GetDeleted(parent string, child string) ([]FileEntry, error)
+	GetSnapshotsFiltered(prefix string) (entries []string, err error)
 }
 
 type TransferBenchmarker interface {

@@ -189,7 +189,7 @@ func LsSnapshotsFiltered(p string, prefix string) (entries []string, err error) 
 
 	for _, ent := range osent {
 		base := path.Base(ent.Name())
-		if ent.IsDir() && strings.Contains(base, prefix) {
+		if ent.IsDir() && strings.HasPrefix(base, prefix) {
 			entries = append(entries, ent.Name())
 		}
 	}

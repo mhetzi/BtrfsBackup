@@ -25,17 +25,11 @@ type SnapshotSender struct {
 func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, target config.TargetConfig, exclusiveTargets bool, ctx context.Context, tryLock bool) (*SnapshotSender, error) {
 	stderr := stdio.GetStderr()
 	stdout := stdio.GetStdout()
+	vcfg := volume.GetVolumeConfig()
+	vcfg.ExclusiveTargets = exclusiveTargets
 	backend, err := btrfs.NewTransferBackend(
 		target,
-		config.VolumeConfig{
-			CompressStream:   volume.CompressStream,
-			CacheSizeDiff:    volume.CacheSizeDiff,
-			ExclusiveTargets: exclusiveTargets,
-			RetainTarget:     volume.RetainTarget,
-			RetainTargetMin:  volume.RetainTargetMin,
-			Prefix:           volume.GetPrefix(),
-			VolumePath:       volume.SubvolPath,
-		},
+		vcfg,
 		stdout,
 		stderr,
 		ctx,

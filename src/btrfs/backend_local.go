@@ -8,12 +8,14 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/retention"
 
 	"github.com/gofrs/flock"
 )
@@ -281,6 +283,49 @@ func (backend *LocalBackend) GetFileHistories(target_path, prefix, relativPath s
 
 func (backend *LocalBackend) GetFile(abs_path string, copyInto *os.File) error {
 	return GetFile(abs_path, copyInto, backend.mySendProgressCallback)
+}
+
+func (backend *LocalBackend) GetDeleted(parent string, child string) (fe []FileEntry, err error) {
+	fe = make([]FileEntry, 0, 20)
+	err = nil
+
+	sc := NewCounter(stdio.GetStdout(), stdio.GetStderr(), false, backend.ctx)
+	backend.callbacks.CurrentAction(fmt.Sprintf("Get deleted files for %s", child))
+
+	ts, _ := retention.ParseSnapshotTimestamp(child)
+
+	files, err := sc.GetDeletedFiles(func(Path string, lastProgress *time.Time, start time.Time, foundCount uint64) {
+		backend.mySendProgressCallback(foundCount, 0, time.Since(start), 0, 0)
+	})
+	if err != nil {
+		return
+	}
+
+	for _, file := range files {
+		fe = append(fe, FileEntry{
+			FullPath: file,
+			Created:  ts,
+			SnapTime: ts,
+		})
+	}
+	return
+}
+
+func (backend *LocalBackend) GetSnapshotsFiltered(prefix string) (entries []string, err error) {
+	entries = make([]string, 0, 5)
+
+	snaps, err := backend.GetSnapshots()
+	if err != nil {
+		return
+	}
+
+	for _, ent := range snaps {
+		base := path.Base(ent)
+		if strings.HasPrefix(base, prefix) {
+			entries = append(entries, ent)
+		}
+	}
+	return
 }
 
 var _ TransferBackend = (*LocalBackend)(nil)

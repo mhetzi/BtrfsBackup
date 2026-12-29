@@ -14,6 +14,7 @@ import (
 	"mhetzi/btrfsBackup/report"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,7 +23,7 @@ import (
 )
 
 const PROTO_VER = 5
-const maxTransferChunkSize = 8 << 20
+const MaxTransferChunkSize = 8 << 20
 
 const ReceiveEnvelopeMagic = "btrfs-backup-receive\x00"
 const ResponseEnvelopeMagic = "btrfs-backup-response\x00"
@@ -52,6 +53,7 @@ type ToReceiverMetadata struct {
 	GetVersion      bool                `json:"get_version,omitempty"`
 	VolPrefix       string              `json:"prefix,omitempty"`
 	ListHistory     string              `json:"list_history,omitempty"` //Give Relative Path
+	GetFile         string              `json:"full_path,omitempty"`
 }
 
 type FromReceiverMetadata struct {
@@ -239,10 +241,10 @@ func (sb *SSHBackend) TransferSnapshot(snap SnapshotTransfer) (err error) {
 	}
 	blockSize := sb.target.Buffersize
 	if blockSize < 100 {
-		blockSize = maxTransferChunkSize
+		blockSize = MaxTransferChunkSize
 	}
-	if blockSize > maxTransferChunkSize {
-		blockSize = maxTransferChunkSize
+	if blockSize > MaxTransferChunkSize {
+		blockSize = MaxTransferChunkSize
 	}
 	if sb.target.Buffersize > 0 && sb.target.Buffersize <= uint64((int32(^uint32(0)>>1))/2) {
 		metaStart.UseBuffer = int32(sb.target.Buffersize * 2)
@@ -335,8 +337,8 @@ func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []by
 	if size == 0 || size > config.MaxBenchmarkTransferSize {
 		return 0, fmt.Errorf("benchmark size must be between 1 and %s", FormatBytes(config.MaxBenchmarkTransferSize))
 	}
-	if blockSize <= 0 || blockSize > maxTransferChunkSize {
-		return 0, fmt.Errorf("benchmark block size must be between 1 and %s", FormatBytes(maxTransferChunkSize))
+	if blockSize <= 0 || blockSize > MaxTransferChunkSize {
+		return 0, fmt.Errorf("benchmark block size must be between 1 and %s", FormatBytes(MaxTransferChunkSize))
 	}
 	if len(payload) < blockSize {
 		return 0, fmt.Errorf("benchmark payload length %d is smaller than block size %d", len(payload), blockSize)
@@ -626,7 +628,7 @@ func (ss *SSHBackend) RemoteTargetSnaphotExists(snapshotName string) (contains b
 
 func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
 	if backend.callbacks.CurrentAction != nil {
-		backend.callbacks.CurrentAction(fmt.Sprintf("Cleaning target %s", backend.target.Name))
+		backend.callbacks.CurrentAction(fmt.Sprintf("Listing File Versions %s", backend.target.Name))
 	}
 
 	meta := ToReceiverMetadata{
@@ -647,7 +649,64 @@ func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath str
 
 func (backend *SSHBackend) GetFile(abs_path string, copyInto *os.File) error {
 
-	return nil
+	meta := ToReceiverMetadata{
+		Version:    PROTO_VER,
+		GetFile:    abs_path,
+		TargetPath: backend.target.Path,
+		VolPrefix:  backend.volume.Prefix,
+		UseBuffer:  int32(backend.target.Buffersize),
+	}
+
+	err := backend.writeReceiveEnvelope(meta)
+	if err != nil {
+		return err
+	}
+
+	response, err := backend.read_response()
+	if !response.BinaryReady {
+		stdio.ErrPrintf("ssh.GetFile(%s): Binary not ready! E: %s\n", abs_path, response.Error)
+	}
+
+	bs := filetransfer.NewBinaryReceiver(backend.ssh_out, copyInto, backend.ssh_in)
+	bs.SetToTransfer()
+
+	start := time.Now()
+
+	for {
+		FrameSequence, _, TransferDone, TransferBytes, err := bs.Process()
+		backend.progressWriterCallback(TransferBytes, response.TransferBytes, time.Since(start), 0, 0)
+		stdio.OutPrintf("GetFile(): Read %d chunk, written %d bytes, isDone: %t, err: %v\n", FrameSequence, TransferBytes, TransferDone, err)
+		if TransferDone {
+			stdio.OutPrintf("GetFile(%s): File transfered!", abs_path)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (backend *SSHBackend) GetDeleted(parent string, child string) (fe []FileEntry, err error) {
+	fe = make([]FileEntry, 0, 20)
+	err = errors.New("Not implemented!")
+	return
+}
+
+func (backend *SSHBackend) GetSnapshotsFiltered(prefix string) (entries []string, err error) {
+	entries = make([]string, 0, 5)
+
+	snaps, err := backend.GetSnapshots()
+	if err != nil {
+		return
+	}
+
+	for _, ent := range snaps {
+		base := path.Base(ent)
+		if strings.HasPrefix(base, prefix) {
+			entries = append(entries, ent)
+		}
+	}
+	return
 }
 
 var _ TransferBackend = (*SSHBackend)(nil)
