@@ -600,7 +600,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				}
 			}
 
-			if metadata.ListHistory != "" {
+			if len(metadata.ListHistory) > 1 {
 				if metadata.VolPrefix == "" {
 					err := fmt.Errorf("ListHistory: VolumePrefix not set!")
 					logReceiveError(err)
@@ -612,7 +612,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					writeErr(res, stdout, err, true)
 					return err
 				} else {
-					fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory)
+					fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory[0], config.SimpleBoolFromYesNo(metadata.ListHistory[1]))
 					if err != nil {
 						logReceiveError(err)
 						writeErr(res, stdout, err, true)

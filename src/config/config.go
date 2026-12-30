@@ -72,10 +72,6 @@ type Volume struct {
 			if the whole toplevel btrfs disk is mounted at /path/to/mount
 	*/
 	SnapshotDir string `yaml:"snapshot_dir"`
-	/* needs to have matching entry in Target
-	 |- This is a shortcut for only one Target
-	\/
-	TargetName string `yaml:"target_name"`
 	/* or multiple targets */
 	TargetNames []string `yaml:"target_names"`
 	/* btrfs send argument */

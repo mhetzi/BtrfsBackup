@@ -216,19 +216,21 @@ func runMode(options config.CLIOptions, cfg *config.Config, ctx context.Context,
 		stdio.OutPrintf("Try to list historys for %s\n", absPath)
 		hist := filehistory.NewHistory(cfg, true)
 		l, err := hist.GetAllHistoryForFile(absPath)
+		if l != nil {
+			for _, file := range l {
+				file.ToStdout()
+			}
+		}
 		if err != nil {
 			finished <- 100
-			stdio.ErrPrintf("--find \"%s\" ! Err: %v\n", options.FindFile, err)
+			stdio.ErrPrintf("\n--find \"%s\" !!! Err: %v !!!\n", options.FindFile, err)
 			return
-		}
-		for _, file := range l {
-			file.ToStdout()
 		}
 	case config.ModeFindDeleted:
 		stdio.OutPrintf("Getting Deleted Files...\n")
 
 		history := filehistory.NewHistory(cfg, false)
-		l, err := history.GetDeletedFromSnaps(options.VolumeName, options.DeletedIndex, options.Exclude)
+		l, err := history.GetDeletedFiles(options.VolumeName, options.DeletedIndex, options.Exclude, options.TargetName)
 		if err != nil {
 			finished <- 100
 			stdio.ErrPrintf("--deleted \"%d\" --target \"%s\" ! Err: %v\n", options.DeletedIndex, options.VolumeName, err)

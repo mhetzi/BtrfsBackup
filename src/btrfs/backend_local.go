@@ -277,8 +277,8 @@ func (backend *LocalBackend) EndSession() error {
 	return nil
 }
 
-func (backend *LocalBackend) GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
-	return GetFileHistories(target_path, prefix, relativPath)
+func (backend *LocalBackend) GetFileHistories(target_path, prefix, relativPath string, doHashFiles bool) (fe []FileEntry, err error) {
+	return GetFileHistories(target_path, prefix, relativPath, doHashFiles)
 }
 
 func (backend *LocalBackend) GetFile(abs_path string, copyInto *os.File) error {
@@ -291,6 +291,11 @@ func (backend *LocalBackend) GetDeleted(parent string, child string) (fe []FileE
 
 	sc := NewCounter(stdio.GetStdout(), stdio.GetStderr(), false, backend.ctx)
 	backend.callbacks.CurrentAction(fmt.Sprintf("Get deleted files for %s", child))
+	err = sc.Start(parent, child, nil)
+	if err != nil {
+		return
+	}
+	defer sc.Wait()
 
 	ts, _ := retention.ParseSnapshotTimestamp(child)
 

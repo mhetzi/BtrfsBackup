@@ -25,6 +25,7 @@ type FileEntry struct {
 	FullPath string
 	Created  time.Time
 	SnapTime time.Time
+	Hash     string
 }
 
 type SnapshotTransfer struct {
@@ -42,7 +43,7 @@ type TransferBackend interface {
 	Clean(retain, retain_min config.RetainString, keep string) (CleanedSnapshots, error)
 	EndSession() error
 	GetVersion() (uint32, error)
-	GetFileHistories(target_path, prefix, relativPath string) ([]FileEntry, error)
+	GetFileHistories(target_path, prefix, relativPath string, doHashFiles bool) ([]FileEntry, error)
 	GetFile(abs_path string, copyFile *os.File) error
 	GetDeleted(parent string, child string) ([]FileEntry, error)
 	GetSnapshotsFiltered(prefix string) (entries []string, err error)

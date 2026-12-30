@@ -51,14 +51,24 @@ func (he *HistoryEntry) ToStdout() {
 }
 
 type History struct {
-	cfg    *config.Config
-	doHash bool
+	cfg        *config.Config
+	doHash     bool
+	TransCalls btrfs.TransferCallbacks
 }
 
 func NewHistory(cfg *config.Config, enable_hashing bool) *History {
 	return &History{
-		cfg:    cfg,
-		doHash: enable_hashing,
+		cfg:        cfg,
+		doHash:     enable_hashing,
+		TransCalls: btrfs.TransferCallbacks{},
+	}
+}
+
+func NewHistoryWithCallbacks(cfg *config.Config, enable_hashing bool, calls btrfs.TransferCallbacks) *History {
+	return &History{
+		cfg:        cfg,
+		doHash:     enable_hashing,
+		TransCalls: calls,
 	}
 }
 
@@ -96,7 +106,7 @@ func (h *History) getHistoryFromSnapshots(absPath string) ([]HistoryEntry, error
 			fi:       fi,
 		}
 
-		if h.doHash {
+		if h.doHash && fi.Mode().IsRegular() {
 			f, err := os.Open(newAbsPath)
 			if err != nil {
 				stdio.ErrPrintf("Opening file for hashing failed: %v", err)
@@ -118,7 +128,6 @@ func (h *History) getHistoryFromSnapshots(absPath string) ([]HistoryEntry, error
 
 func (h *History) getHistoryFromTarget(absPath string) (he []HistoryEntry, err error) {
 	he = make([]HistoryEntry, 0)
-	calls := btrfs.TransferCallbacks{}
 
 	vol, _ := h.cfg.FindVolumeForPath(absPath)
 	for _, target := range h.cfg.Targets {
@@ -129,7 +138,7 @@ func (h *History) getHistoryFromTarget(absPath string) (he []HistoryEntry, err e
 		vcfg := vol.GetVolumeConfig()
 		var ctx context.Context = context.Background()
 
-		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, calls, false)
+		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false)
 		if err != nil {
 			stdio.ErrPrintf("getHistoryFromTarget(%s): %v\n", absPath, err)
 			continue
@@ -137,7 +146,7 @@ func (h *History) getHistoryFromTarget(absPath string) (he []HistoryEntry, err e
 		rel_path := strings.Replace(absPath, vol.SubvolPath, "", 1)
 		stdio.OutPrintf("The Relative path is: %s\n", rel_path)
 
-		snaps, err := backend.GetFileHistories(target.Path, vcfg.Prefix, rel_path)
+		snaps, err := backend.GetFileHistories(target.Path, vcfg.Prefix, rel_path, h.doHash)
 		if err != nil {
 			return he, err
 		}
@@ -180,7 +189,6 @@ func (h *History) GetAllHistoryForFile(absPath string) (he []HistoryEntry, err e
 
 func (h *History) ListSnapshots(volumeName string, targetName string) error {
 	ctx := context.Background()
-	calls := btrfs.TransferCallbacks{}
 
 	for _, vol := range h.cfg.Volumes {
 		if volumeName != "" && !vol.Is(volumeName) {
@@ -200,11 +208,11 @@ func (h *History) ListSnapshots(volumeName string, targetName string) error {
 
 		for i := slen - 1; i >= 0; i-- {
 			idx := int(math.Abs(float64(i - slen)))
-			stdio.OutPrintf("S   [%d]: %s\n", i, snaps[idx])
+			stdio.OutPrintf("S   [%3d ]: %s\n", i, snaps[idx])
 		}
 		for _, target := range targets {
 			stdio.OutPrintf("Found these Snapshots on target %s:\n", target.Name)
-			backend, err := btrfs.NewTransferBackend(target, vol.GetVolumeConfig(), stdio.GetStdout(), stdio.GetStderr(), ctx, calls, false)
+			backend, err := btrfs.NewTransferBackend(target, vol.GetVolumeConfig(), stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false)
 			if err != nil {
 				return nil
 			}
@@ -213,15 +221,35 @@ func (h *History) ListSnapshots(volumeName string, targetName string) error {
 
 			for i := tslen - 1; i >= 0; i-- {
 				idx := int(math.Abs(float64(i - tslen)))
-				stdio.OutPrintf("T   [%d]: %s\n", i, tSnaps[idx])
+				stdio.OutPrintf("T   [%3d ]: %s\n", i, tSnaps[idx])
 			}
 		}
 	}
 	return nil
 }
 
-func (h *History) GetDeletedFiles(volume string, goDown int, exclude []string) (he []HistoryEntry, err error) {
+func (h *History) GetDeletedFiles(volume string, goDown int, exclude []string, target string) (he []HistoryEntry, err error) {
+	if target != "" {
+		return h.GetDeletedFromTargets(volume, goDown, exclude, target)
+	}
 	return h.GetDeletedFromSnaps(volume, goDown, exclude)
+}
+
+func getSnapshotRelationships(snapDir string, goDown int, snaps []string) (pSnap string, cSnap string, ts time.Time, err error) {
+	snaps_len := len(snaps) - 1
+
+	if goDown >= snaps_len-1 {
+		err = fmt.Errorf("%w, %d is higher than max %d", ArrayIndexError, goDown, snaps_len-2)
+		return
+	}
+
+	goDown = snaps_len - goDown
+	cSnap = path.Join(snapDir, snaps[goDown])
+	pSnap = path.Join(snapDir, snaps[goDown-1])
+	stdio.OutPrintf("Found Snapshots: %v\n Selected Parent: %s\n Selected Child: %s\n", snaps, pSnap, cSnap)
+
+	ts, _ = retention.ParseSnapshotTimestamp(cSnap)
+	return
 }
 
 /*
@@ -237,19 +265,11 @@ func (h *History) GetDeletedFromSnaps(volume string, goDown int, exclude []strin
 	}
 	prefix := vol.GetPrefix()
 	snaps, err := btrfs.LsSnapshotsFiltered(vol.SnapshotDir, prefix)
-	snaps_len := len(snaps) - 1
 
-	if goDown >= snaps_len-1 {
-		err = fmt.Errorf("%w, %d is higher than max %d", ArrayIndexError, goDown, snaps_len-2)
-		return
+	pSnap, cSnap, ts, err := getSnapshotRelationships(vol.SnapshotDir, goDown, snaps)
+	if err != nil {
+		return he, err
 	}
-
-	goDown = snaps_len - goDown
-	cSnap := path.Join(vol.SnapshotDir, snaps[goDown])
-	pSnap := path.Join(vol.SnapshotDir, snaps[goDown-1])
-	stdio.OutPrintf("Found Snapshots: %v\n Selected Parent: %s\n Selected Child: %s\n", snaps, pSnap, cSnap)
-
-	ts, _ := retention.ParseSnapshotTimestamp(cSnap)
 
 	ctx := context.Background()
 
@@ -259,6 +279,9 @@ func (h *History) GetDeletedFromSnaps(volume string, goDown int, exclude []strin
 		stdio.OutPrintf("\r\033[K%d / ?: Running since %v, Found \"%s\".", found, time.Since(start), Path)
 		*lastProgress = time.Now()
 	})
+	if !strings.HasSuffix(pSnap, "/") {
+		pSnap = pSnap + "/"
+	}
 
 	if err != nil {
 		return
@@ -282,47 +305,76 @@ func (h *History) GetDeletedFromSnaps(volume string, goDown int, exclude []strin
 	return
 }
 
-func (h *History) GetDeletedFromTargets(volume string, goDown int) (he []HistoryEntry, err error) {
+func (h *History) GetDeletedFromTargets(volume string, goDown int, exclude []string, targetName string) (he []HistoryEntry, err error) {
+	he = make([]HistoryEntry, 0, 10)
+	err = nil
 
-	/*
-		for _, target := range h.cfg.Targets {
-			if !slices.Contains(vol.TargetNames, target.Name) {
-				continue
-			}
+	vol, err := h.cfg.GetVolumeFromName(volume)
+	if err != nil {
+		return
+	}
+	prefix := vol.GetPrefix()
 
-			vcfg := config.VolumeConfig{
-				CompressStream:   vol.CompressStream,
-				CacheSizeDiff:    vol.CacheSizeDiff,
-				ExclusiveTargets: false,
-				RetainTarget:     vol.RetainTarget,
-				RetainTargetMin:  vol.RetainTargetMin,
-				Prefix:           vol.GetPrefix(),
-				VolumePath:       vol.SubvolPath,
-			}
-			var ctx context.Context = context.Background()
-			backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, calls, false)
-			if err != nil {
-				stdio.ErrPrintf("GetDeletedFiles: %v\n", err)
-				continue
-			}
-
-			entries, err := backend.GetDeleted(pSnap, cSnap)
-			if err != nil {
-				stdio.ErrPrintf("GetDeletedFiles: %v\n", err)
-				continue
-			}
-			for _, entry := range entries {
-				he = append(he, HistoryEntry{
-					Path:     entry.FullPath,
-					Created:  entry.SnapTime,
-					IsSnap:   false,
-					IsBackup: true,
-					fi:       nil,
-					target:   target,
-				})
-			}
-
+	for _, target := range h.cfg.Targets {
+		if !slices.Contains(vol.TargetNames, target.Name) {
+			continue
 		}
-	*/
-	return nil, errors.New("Not implemented ")
+		if target.Name != targetName {
+			continue
+		}
+
+		vcfg := config.VolumeConfig{
+			CompressStream:   vol.CompressStream,
+			CacheSizeDiff:    vol.CacheSizeDiff,
+			ExclusiveTargets: false,
+			RetainTarget:     vol.RetainTarget,
+			RetainTargetMin:  vol.RetainTargetMin,
+			Prefix:           prefix,
+			VolumePath:       vol.SubvolPath,
+		}
+		var ctx context.Context = context.Background()
+		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false)
+		if err != nil {
+			stdio.ErrPrintf("GetDeletedFiles: %v\n", err)
+			continue
+		}
+		snaps, err := backend.GetSnapshotsFiltered(prefix)
+		if err != nil {
+			return he, err
+		}
+
+		pSnap, cSnap, ts, err := getSnapshotRelationships(vol.SnapshotDir, goDown, snaps)
+		if err != nil {
+			return he, err
+		}
+
+		entries, err := backend.GetDeleted(pSnap, cSnap)
+		if err != nil {
+			stdio.ErrPrintf("GetDeletedFiles: %v\n", err)
+			continue
+		}
+		if !strings.HasSuffix(pSnap, "/") {
+			pSnap = pSnap + "/"
+		}
+
+		for _, entry := range entries {
+			if slices.ContainsFunc(exclude, func(s string) bool {
+				return strings.Contains(entry.FullPath, s)
+			}) {
+				continue
+			}
+			he = append(he, HistoryEntry{
+				Path:       entry.FullPath,
+				ParentPath: pSnap,
+				Created:    ts,
+				IsSnap:     false,
+				IsBackup:   true,
+				fi:         nil,
+				target:     target,
+			})
+		}
+
+	}
+
+	return
 }

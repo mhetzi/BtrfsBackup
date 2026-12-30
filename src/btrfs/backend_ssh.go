@@ -12,6 +12,7 @@ import (
 	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/filetransfer"
 	"mhetzi/btrfsBackup/report"
+	"mhetzi/btrfsBackup/retention"
 	"os"
 	"os/exec"
 	"path"
@@ -52,7 +53,7 @@ type ToReceiverMetadata struct {
 	BenchmarkStart  bool                `json:"benchmark_start,omitempty"`
 	GetVersion      bool                `json:"get_version,omitempty"`
 	VolPrefix       string              `json:"prefix,omitempty"`
-	ListHistory     string              `json:"list_history,omitempty"` //Give Relative Path
+	ListHistory     []string            `json:"list_history,omitempty"` //Give Relative Path
 	GetFile         string              `json:"full_path,omitempty"`
 }
 
@@ -626,7 +627,7 @@ func (ss *SSHBackend) RemoteTargetSnaphotExists(snapshotName string) (contains b
 	return
 }
 
-func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
+func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath string, doHashFiles bool) (fe []FileEntry, err error) {
 	if backend.callbacks.CurrentAction != nil {
 		backend.callbacks.CurrentAction(fmt.Sprintf("Listing File Versions %s", backend.target.Name))
 	}
@@ -635,7 +636,7 @@ func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath str
 		Version:     PROTO_VER,
 		TargetPath:  backend.target.Path,
 		VolPrefix:   backend.volume.Prefix,
-		ListHistory: relativPath,
+		ListHistory: []string{relativPath, config.YesNoFromBool(doHashFiles)},
 	}
 
 	err = backend.writeReceiveEnvelope(meta)
@@ -644,6 +645,9 @@ func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath str
 	}
 
 	response, err := backend.read_response()
+	if response == nil || err != nil {
+		return nil, err
+	}
 	return response.History, err
 }
 
@@ -686,9 +690,42 @@ func (backend *SSHBackend) GetFile(abs_path string, copyInto *os.File) error {
 	}
 }
 
+func (backend *SSHBackend) mySendProgressCallback(sent, total uint64, elapsed time.Duration, buffered, size int) {
+	for _, callback := range backend.callbacks.Progress {
+		callback(sent, total, elapsed, buffered, size)
+	}
+}
+
 func (backend *SSHBackend) GetDeleted(parent string, child string) (fe []FileEntry, err error) {
 	fe = make([]FileEntry, 0, 20)
-	err = errors.New("Not implemented!")
+	err = nil
+
+	sc := NewCounter(stdio.GetStdout(), stdio.GetStderr(), false, *backend.ctx)
+	if backend.callbacks.CurrentAction != nil {
+		backend.callbacks.CurrentAction(fmt.Sprintf("Get deleted files for %s", child))
+	}
+	err = sc.Start(parent, child, nil)
+	if err != nil {
+		return
+	}
+	defer sc.Wait()
+
+	ts, _ := retention.ParseSnapshotTimestamp(child)
+
+	files, err := sc.GetDeletedFiles(func(Path string, lastProgress *time.Time, start time.Time, foundCount uint64) {
+		backend.mySendProgressCallback(foundCount, 0, time.Since(start), 0, 0)
+	})
+	if err != nil {
+		return
+	}
+
+	for _, file := range files {
+		fe = append(fe, FileEntry{
+			FullPath: file,
+			Created:  ts,
+			SnapTime: ts,
+		})
+	}
 	return
 }
 

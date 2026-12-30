@@ -303,7 +303,7 @@ func ParseCachedSize(value string) (uint64, error) {
 	return result, nil
 }
 
-func GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, err error) {
+func GetFileHistories(target_path, prefix, relativPath string, doHash bool) (fe []FileEntry, err error) {
 	fe = make([]FileEntry, 0)
 
 	snaps, err := LsSnapshotsFiltered(target_path, prefix)
@@ -319,10 +319,28 @@ func GetFileHistories(target_path, prefix, relativPath string) (fe []FileEntry, 
 			stdio.ErrPrintf("Stat File %s failed %v\nTimestamp parsed %v\n", newAbsPath, err, ts)
 			continue
 		}
+
+		hash := ""
+		if doHash && fi.Mode().IsRegular() {
+			f, err := os.Open(newAbsPath)
+			if err != nil {
+				stdio.ErrPrintf("Opening file for hashing failed: %v", err)
+			} else {
+				defer f.Close()
+				hasher := sha256.New()
+				if _, err := io.Copy(hasher, f); err != nil {
+					stdio.ErrPrintf("Error hashing: %v", err)
+				} else {
+					hash = fmt.Sprintf("%x", hasher.Sum(nil))
+				}
+			}
+		}
+
 		fe = append(fe, FileEntry{
 			FullPath: newAbsPath,
 			Created:  fi.ModTime(),
 			SnapTime: ts,
+			Hash:     hash,
 		})
 	}
 	return
