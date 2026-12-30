@@ -56,3 +56,10 @@ func ErrPrintf(format string, stuff ...any) (n int, e error) {
 
 	return fmt.Fprintf(stderrWriter, format, stuff...)
 }
+
+func OutPrintfl(format string, stuff ...any) (n int, e error) {
+	return OutPrintf(format+"\n", stuff...)
+}
+func ErrPrintfl(format string, stuff ...any) (n int, e error) {
+	return OutPrintf(format+"\n", stuff...)
+}

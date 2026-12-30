@@ -158,6 +158,7 @@ func (h *History) getHistoryFromTarget(absPath string) (he []HistoryEntry, err e
 				IsBackup: true,
 				fi:       nil,
 				target:   target,
+				Hash:     snap.Hash,
 			})
 		}
 	}

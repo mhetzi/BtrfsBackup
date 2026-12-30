@@ -29,7 +29,7 @@ func NewReport() *Report {
 }
 
 func (r *Report) PrintReport(stream io.Writer) {
-	fmt.Fprintln(stream, "==== BtrfsBackup  Report ====")
+	fmt.Fprintln(stream, "\n\n==== BtrfsBackup  Report ====")
 	fmt.Fprintf(stream, "Duration: %s\n", time.Since(r.started).Round(time.Second))
 	for volume, snapshots := range r.Created {
 		fmt.Fprintf(stream, "    Volume %s:\n", volume)

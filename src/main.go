@@ -217,9 +217,11 @@ func runMode(options config.CLIOptions, cfg *config.Config, ctx context.Context,
 		hist := filehistory.NewHistory(cfg, true)
 		l, err := hist.GetAllHistoryForFile(absPath)
 		if l != nil {
+			stdio.OutPrintf("\n\n\n\n======== History for %s ========\n", absPath)
 			for _, file := range l {
 				file.ToStdout()
 			}
+			stdio.OutPrintf("==========   History    ========\n")
 		}
 		if err != nil {
 			finished <- 100
