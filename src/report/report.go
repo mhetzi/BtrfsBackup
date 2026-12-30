@@ -5,15 +5,21 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"mhetzi/btrfsBackup/utils"
 	"os"
 	"time"
 )
+
+type TransmittedReportEntry struct {
+	Snap  string
+	Bytes uint64
+}
 
 type Report struct {
 	started       time.Time
 	ended         time.Time
 	Created       map[string][]string
-	Transmitted   map[string][]string
+	Transmitted   map[string][]TransmittedReportEntry
 	Deleted       map[string][]string
 	TargetDeleted map[string][]string
 }
@@ -22,7 +28,7 @@ func NewReport() *Report {
 	return &Report{
 		started:       time.Now(),
 		Created:       make(map[string][]string, 10),
-		Transmitted:   make(map[string][]string, 10),
+		Transmitted:   make(map[string][]TransmittedReportEntry, 10),
 		Deleted:       make(map[string][]string, 10),
 		TargetDeleted: make(map[string][]string, 10),
 	}
@@ -30,7 +36,6 @@ func NewReport() *Report {
 
 func (r *Report) PrintReport(stream io.Writer) {
 	fmt.Fprintln(stream, "\n\n==== BtrfsBackup  Report ====")
-	fmt.Fprintf(stream, "Duration: %s\n", time.Since(r.started).Round(time.Second))
 	for volume, snapshots := range r.Created {
 		fmt.Fprintf(stream, "    Volume %s:\n", volume)
 		for _, snap := range snapshots {
@@ -38,10 +43,13 @@ func (r *Report) PrintReport(stream io.Writer) {
 		}
 	}
 
+	var total_size uint64 = 0
+
 	for volume, snapshots := range r.Transmitted {
 		fmt.Fprintf(stream, "    Target %s:\n", volume)
 		for _, snap := range snapshots {
-			fmt.Fprintf(stream, "        >>> %s:\n", snap)
+			fmt.Fprintf(stream, "        >>> %s:\n", snap.Snap)
+			total_size += snap.Bytes
 		}
 	}
 
@@ -57,6 +65,7 @@ func (r *Report) PrintReport(stream io.Writer) {
 			fmt.Fprintf(stream, "        --- %s:\n", snap)
 		}
 	}
+	fmt.Fprintf(stream, "Duration: %s Transfered: %s\n", time.Since(r.started).Round(time.Second), utils.FormatBytes(total_size))
 	fmt.Fprintln(stream, "=== BtrfsBackup End Report ===")
 }
 

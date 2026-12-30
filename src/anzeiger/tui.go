@@ -6,6 +6,7 @@ import (
 	"io"
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
+	"mhetzi/btrfsBackup/utils"
 	"os"
 	"strings"
 	"sync"
@@ -59,13 +60,13 @@ func (state *TuiAppState) TuiSendProgress(sent, total uint64, elapsed time.Durat
 		state.app_lock.Unlock()
 		return
 	}
-	state.sentBytes.Text = fmt.Sprintf("Transferred: %s", btrfs.FormatBytes(sent))
-	state.totalBytes.Text = fmt.Sprintf("Total: %s", btrfs.FormatBytes(total))
+	state.sentBytes.Text = fmt.Sprintf("Transferred: %s", utils.FormatBytes(sent))
+	state.totalBytes.Text = fmt.Sprintf("Total: %s", utils.FormatBytes(total))
 	state.elapsedTime.Text = fmt.Sprintf("Elapsed: %s", elapsed)
 	state.transferRate.Text = fmt.Sprintf("Rate: %s", rate)
 	state.eta.Text = fmt.Sprintf("ETA: %s", eta)
-	state.buffUnread.Text = fmt.Sprintf("Buffered: %s", btrfs.FormatBytes(uint64(buff_unread)))
-	state.buffSize.Text = fmt.Sprintf("Buffer size: %s", btrfs.FormatBytes(uint64(buff_size)))
+	state.buffUnread.Text = fmt.Sprintf("Buffered: %s", utils.FormatBytes(uint64(buff_unread)))
+	state.buffSize.Text = fmt.Sprintf("Buffer size: %s", utils.FormatBytes(uint64(buff_size)))
 	state.progressBar.Percent = percent
 	state.app_lock.Unlock()
 	select {
@@ -230,7 +231,7 @@ func TransferRateAndETA(sent, total uint64, elapsed time.Duration) (string, stri
 	}
 
 	bytesPerSecond := float64(sent) / elapsed.Seconds()
-	rate := fmt.Sprintf("%s/s", btrfs.FormatBytes(uint64(bytesPerSecond)))
+	rate := fmt.Sprintf("%s/s", utils.FormatBytes(uint64(bytesPerSecond)))
 	if total == 0 || sent >= total || bytesPerSecond <= 0 {
 		return rate, "--"
 	}
@@ -386,7 +387,7 @@ func (state *TuiAppState) TuiCountProgressPrinter(bytes uint64, lastProgress *ti
 	if state.stopped.Load() {
 		return
 	}
-	state.sentBytes.Text = fmt.Sprintf("Counted: %s", btrfs.FormatBytes(bytes))
+	state.sentBytes.Text = fmt.Sprintf("Counted: %s", utils.FormatBytes(bytes))
 	state.elapsedTime.Text = fmt.Sprintf("Elapsed: %s", time.Since(start))
 	state.progressBar.Percent = int(bytes % 100)
 	ui.Render(state.rootFlex)

@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mhetzi/btrfsBackup/utils"
 	"net"
 	"time"
-
-	"mhetzi/btrfsBackup/btrfs"
 
 	ui "github.com/metaspartan/gotui/v5"
 	"github.com/metaspartan/gotui/v5/widgets"
@@ -96,12 +95,12 @@ func RunMonitor(socketPath string) error {
 				logList.Rows = append([]string(nil), msg.LogEntries...)
 				progressText.Text = fmt.Sprintf(
 					"Transferred: %s | Total: %s | Elapsed: %s",
-					btrfs.FormatBytes(msg.SentBytes),
+					utils.FormatBytes(msg.SentBytes),
 					formatTotal(msg.TotalBytes),
 					msg.ElapsedTime.Round(time.Second),
 				)
 				rate, eta := TransferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
-				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, btrfs.FormatBytes(msg.BuffUnread), btrfs.FormatBytes(msg.BuffSize))
+				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, utils.FormatBytes(msg.BuffUnread), utils.FormatBytes(msg.BuffSize))
 				progressBar.Title = msg.SnapshotMessage
 				progressBar.Percent = progressPercent(msg.SentBytes, msg.TotalBytes)
 				if msg.Done {
@@ -132,12 +131,12 @@ func RunMonitor(socketPath string) error {
 				current.BuffSize = msg.BuffSize
 				progressText.Text = fmt.Sprintf(
 					"Transferred: %s | Total: %s | Elapsed: %s",
-					btrfs.FormatBytes(msg.SentBytes),
+					utils.FormatBytes(msg.SentBytes),
 					formatTotal(msg.TotalBytes),
 					msg.ElapsedTime.Round(time.Second),
 				)
 				rate, eta := TransferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
-				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, btrfs.FormatBytes(msg.BuffUnread), btrfs.FormatBytes(msg.BuffSize))
+				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, utils.FormatBytes(msg.BuffUnread), utils.FormatBytes(msg.BuffSize))
 				progressBar.Percent = progressPercent(msg.SentBytes, msg.TotalBytes)
 			case "done":
 				current.Done = true
@@ -249,7 +248,7 @@ func formatTotal(total uint64) string {
 	if total == 0 {
 		return "unknown"
 	}
-	return btrfs.FormatBytes(total)
+	return utils.FormatBytes(total)
 }
 
 func progressPercent(sent, total uint64) int {

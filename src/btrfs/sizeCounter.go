@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mhetzi/btrfsBackup/utils"
 	"os/exec"
 	"time"
 )
@@ -186,33 +187,6 @@ func (this *BtrfsCounter) countChangedBytesWithProgress(progress CounterPrinter)
 	}
 }
 
-func FormatBytes(value uint64) string {
-	const unit = uint64(1024)
-	gb := value / (unit * unit * unit)
-	value %= unit * unit * unit
-	mb := value / (unit * unit)
-	value %= unit * unit
-	kb := value / unit
-	bytes := value % unit
-	if gb != 0 {
-		return fmt.Sprintf("%d.%s GB", gb, formatByteRemainder(mb))
-	}
-	if mb != 0 {
-		return fmt.Sprintf("%d.%s MB", mb, formatByteRemainder(kb))
-	}
-	if kb != 0 {
-		return fmt.Sprintf("%d.%s KB", kb, formatByteRemainder(bytes))
-	}
-	return fmt.Sprintf("%d B", bytes)
-}
-
-func formatByteRemainder(value uint64) string {
-	if value == 0 {
-		return "0"
-	}
-	return fmt.Sprintf("%03d", value)
-}
-
 func (this *BtrfsCounter) progressPrinter(bytes uint64, lastProgress *time.Time, start time.Time) {
 	now := time.Now()
 	if !lastProgress.IsZero() && now.Sub(*lastProgress) < time.Second {
@@ -223,7 +197,7 @@ func (this *BtrfsCounter) progressPrinter(bytes uint64, lastProgress *time.Time,
 	if elapsed < 0.001 {
 		return
 	}
-	fmt.Fprintf(this.stdout, "Progress: %s, speed %s/s\n", FormatBytes(bytes), FormatBytes(uint64(float64(bytes)/elapsed)))
+	fmt.Fprintf(this.stdout, "Progress: %s, speed %s/s\n", utils.FormatBytes(bytes), utils.FormatBytes(uint64(float64(bytes)/elapsed)))
 }
 
 func (this *BtrfsCounter) StartCounting(sendArgs []string) (uint64, error) {
@@ -244,7 +218,7 @@ func (this *BtrfsCounter) StartCounting(sendArgs []string) (uint64, error) {
 		if elapsed < 0.001 {
 			elapsed = 0.001
 		}
-		fmt.Fprintf(this.stdout, "Progress: %s, speed %s/s\n", FormatBytes(changed), FormatBytes(uint64(float64(changed)/elapsed)))
+		fmt.Fprintf(this.stdout, "Progress: %s, speed %s/s\n", utils.FormatBytes(changed), utils.FormatBytes(uint64(float64(changed)/elapsed)))
 	}
 	if parseErr != nil {
 		_ = command.Process.Kill()

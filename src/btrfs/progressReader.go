@@ -44,6 +44,10 @@ func (reader *ProgressReader) Read(buffer []byte) (int, error) {
 	return count, err
 }
 
+func (reader *ProgressReader) GetTotalSentBytes() uint64 {
+	return reader.sent
+}
+
 type ProgressWriter struct {
 	writer   *bufio.Writer
 	total    uint64
@@ -76,4 +80,8 @@ func (writer *ProgressWriter) Write(buffer []byte) (int, error) {
 	writer.sent += uint64(count)
 	writer.CallProgress(err)
 	return count, err
+}
+
+func (writer *ProgressWriter) GetTotalSentBytes() uint64 {
+	return writer.sent
 }

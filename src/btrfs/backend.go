@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/report"
 	"path/filepath"
 )
 
@@ -16,6 +17,7 @@ func NewTransferBackend(
 	ctx context.Context,
 	callbacks TransferCallbacks,
 	tryLock bool,
+	report *report.Report,
 ) (TransferBackend, error) {
 	if target.Path == "" || !filepath.IsAbs(target.Path) {
 		return nil, fmt.Errorf("target path %q must be absolute", target.Path)
@@ -24,10 +26,10 @@ func NewTransferBackend(
 	switch target.Type {
 	case config.TARGET_LOCAL:
 		fmt.Fprintf(stderr, "Creating local backend for target %q at path %q\n", target.Name, target.Path)
-		return NewLocalBackend(target, volume, stdout, stderr, ctx, callbacks, tryLock), nil
+		return NewLocalBackend(target, volume, stdout, stderr, ctx, callbacks, tryLock, report), nil
 	case config.TARGET_SSH:
 		fmt.Fprintf(stderr, "Creating SSH backend for target %q at path %q\n", target.Name, target.Path)
-		return NewSSHBackend(target, volume, &stdout, &stderr, ctx, callbacks)
+		return NewSSHBackend(target, volume, &stdout, &stderr, ctx, callbacks, report)
 	default:
 		return nil, fmt.Errorf("unsupported target type %q", target.Type)
 	}

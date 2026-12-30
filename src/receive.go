@@ -13,6 +13,7 @@ import (
 	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/filetransfer"
 	"mhetzi/btrfsBackup/sysd"
+	"mhetzi/btrfsBackup/utils"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -422,7 +423,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 				if metadata.SizeBytes == 0 || metadata.SizeBytes > config.MaxBenchmarkTransferSize {
 					err := fmt.Errorf(
 						"benchmark size must be between 1 and %s",
-						btrfs.FormatBytes(config.MaxBenchmarkTransferSize),
+						utils.FormatBytes(config.MaxBenchmarkTransferSize),
 					)
 					writeErr(res, stdout, err, true)
 					logf("%v", err)
@@ -612,7 +613,7 @@ func receive(hostSpawn bool, restrictPath string, target *config.TargetConfig, c
 					writeErr(res, stdout, err, true)
 					return err
 				} else {
-					fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory[0], config.SimpleBoolFromYesNo(metadata.ListHistory[1]))
+					fe, err := btrfs.GetFileHistories(target.Path, metadata.VolPrefix, metadata.ListHistory[0], utils.SimpleBoolFromYesNo(metadata.ListHistory[1]))
 					if err != nil {
 						logReceiveError(err)
 						writeErr(res, stdout, err, true)

@@ -12,6 +12,7 @@ import (
 	"mhetzi/btrfsBackup/filehistory"
 	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/sysd"
+	"mhetzi/btrfsBackup/utils"
 	"os"
 	"path"
 	"path/filepath"
@@ -170,7 +171,7 @@ func runMode(options config.CLIOptions, cfg *config.Config, ctx context.Context,
 			finished <- 1
 			return
 		}
-		fmt.Fprintf(stdout, "Changed bytes: %s\n", btrfs.FormatBytes(changed))
+		fmt.Fprintf(stdout, "Changed bytes: %s\n", utils.FormatBytes(changed))
 	case config.ModeSnapshot, config.ModeClean, config.ModeBackup, config.ModeAll:
 		if err := runSnapshotMode(options, cfg, ctx); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -283,6 +284,7 @@ func runTransferBenchmark(options config.CLIOptions, c *config.Config, ctx conte
 		ctx,
 		btrfs.TransferCallbacks{},
 		false,
+		end_report,
 	)
 	if err != nil {
 		return fmt.Errorf("create benchmark backend: %w", err)
@@ -331,26 +333,26 @@ func runTransferBenchmark(options config.CLIOptions, c *config.Config, ctx conte
 		if real_size > benchmarkSize {
 			real_size = benchmarkSize
 		}
-		fmt.Fprintf(stdout, "Benchmarking SSH target %s with %s per block size\n", target.Name, btrfs.FormatBytes(uint64(real_size)))
+		fmt.Fprintf(stdout, "Benchmarking SSH target %s with %s per block size\n", target.Name, utils.FormatBytes(uint64(real_size)))
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		elapsed, err := benchmarker.BenchmarkTransfer(real_size, blockSize, payload)
 		if err != nil {
-			return fmt.Errorf("benchmark block size %s: %w", btrfs.FormatBytes(uint64(blockSize)), err)
+			return fmt.Errorf("benchmark block size %s: %w", utils.FormatBytes(uint64(blockSize)), err)
 		}
 		if elapsed <= 0 {
-			return fmt.Errorf("benchmark block size %s (%d) returned invalid duration %s", btrfs.FormatBytes(uint64(blockSize)), blockSize, elapsed)
+			return fmt.Errorf("benchmark block size %s (%d) returned invalid duration %s", utils.FormatBytes(uint64(blockSize)), blockSize, elapsed)
 		}
 		bytesPerSecond := float64(real_size) / elapsed.Seconds()
 		megabitsPerSecond := bytesPerSecond * 8 / 1_000_000
 		fmt.Fprintf(
 			stdout,
 			"  %s (%d): %.1f Mbit/s (%s/s, %s)\n",
-			btrfs.FormatBytes(uint64(blockSize)),
+			utils.FormatBytes(uint64(blockSize)),
 			uint64(blockSize),
 			megabitsPerSecond,
-			btrfs.FormatBytes(uint64(bytesPerSecond)),
+			utils.FormatBytes(uint64(bytesPerSecond)),
 			elapsed.Round(time.Millisecond),
 		)
 	}
@@ -449,7 +451,7 @@ func cleanVolumeTargets(config *config.Config, volume config.Volume, options con
 	}
 	targets, found := config.GetTargets(targetNames)
 	for _, target := range targets {
-		sender, err := NewSnapshotSender(volume, nil, target, config.ExclusiveTargets(), ctx, options.SkipLocked)
+		sender, err := NewSnapshotSender(volume, nil, target, config.ExclusiveTargets(), ctx, options.SkipLocked, end_report)
 		if err != nil {
 			return fmt.Errorf("create cleaner for target %q: %w", target.Name, err)
 		}
@@ -514,7 +516,7 @@ func backupSnapshot(config *config.Config, volume *config.Volume, options config
 	for _, target := range config.Targets {
 		fmt.Fprintf(stdout, "backupSnapshot(%s, %s) \n", volume.SnapshotDir, target.Name)
 		if slices.Contains(targetNames, target.Name) {
-			sender, err := NewSnapshotSender(*volume, snapshots, target, config.ExclusiveTargets(), ctx, options.SkipLocked)
+			sender, err := NewSnapshotSender(*volume, snapshots, target, config.ExclusiveTargets(), ctx, options.SkipLocked, end_report)
 			if err != nil {
 				return fmt.Errorf("create transfer backend for target %q: %w\n", target.Name, err)
 			}
@@ -537,12 +539,6 @@ func backupSnapshot(config *config.Config, volume *config.Volume, options config
 					stdio.OutPrintf("Found %s common Snapshot\n", common.Path)
 				}
 			}
-			if !options.FullBackup {
-				skippy(&skipTo)
-			}
-			if skipTo == nil {
-				stdio.OutPrintf("Not skipping snapshots!")
-			}
 
 			defer func() {
 				if sender == nil {
@@ -556,6 +552,13 @@ func backupSnapshot(config *config.Config, volume *config.Volume, options config
 			_, err = sender.CheckVersion()
 			if err != nil {
 				return fmt.Errorf("check backend version for target %q: %w\n", target.Name, err)
+			}
+
+			if !options.FullBackup {
+				skippy(&skipTo)
+			}
+			if skipTo == nil {
+				stdio.OutPrintf("Not skipping snapshots!")
 			}
 
 			var cachedSnapshotList []string
@@ -588,9 +591,12 @@ func backupSnapshot(config *config.Config, volume *config.Volume, options config
 					return err
 				} else {
 					volume.LastPushedSnapshot[target.Name] = snapshot.Path
-					if end_report != nil {
-						end_report.Transmitted[target.Name] = append(end_report.Transmitted[target.Name], snapshot.Path)
-					}
+					//if end_report != nil {
+					//	end_report.Transmitted[target.Name] = append(end_report.Transmitted[target.Name], report.TransmittedReportEntry{
+					//		Snap:  snapshot.Path,
+					//		Bytes: sender.backend.,
+					//	})
+					//}
 				}
 				cachedSnapshotList = nil
 			}

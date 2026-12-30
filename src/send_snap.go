@@ -7,6 +7,8 @@ import (
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/report"
+	"mhetzi/btrfsBackup/utils"
 	"path/filepath"
 	"slices"
 	"time"
@@ -22,7 +24,7 @@ type SnapshotSender struct {
 	backend   btrfs.TransferBackend
 }
 
-func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, target config.TargetConfig, exclusiveTargets bool, ctx context.Context, tryLock bool) (*SnapshotSender, error) {
+func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, target config.TargetConfig, exclusiveTargets bool, ctx context.Context, tryLock bool, report *report.Report) (*SnapshotSender, error) {
 	stderr := stdio.GetStderr()
 	stdout := stdio.GetStdout()
 	vcfg := volume.GetVolumeConfig()
@@ -35,6 +37,7 @@ func NewSnapshotSender(volume config.Volume, snapshots []btrfs.SnapshotEntry, ta
 		ctx,
 		btrfs.TransferCallbacks{Progress: Btrfs_send_progress_callbacks},
 		tryLock,
+		report,
 	)
 	if err != nil {
 		return nil, err
@@ -156,12 +159,12 @@ func progressMessage(sent, total uint64, elapsed time.Duration, buff_unread, buf
 	return fmt.Sprintf(
 		"%s: %s / %s (%3.2f%%), speed %s/s Buff[%s | %s]",
 		prepend,
-		btrfs.FormatBytes(sent),
-		btrfs.FormatBytes(total),
+		utils.FormatBytes(sent),
+		utils.FormatBytes(total),
 		percent,
-		btrfs.FormatBytes(speed),
-		btrfs.FormatBytes(uint64(buff_unread)),
-		btrfs.FormatBytes(uint64(buff_size)),
+		utils.FormatBytes(speed),
+		utils.FormatBytes(uint64(buff_unread)),
+		utils.FormatBytes(uint64(buff_size)),
 	), true
 }
 

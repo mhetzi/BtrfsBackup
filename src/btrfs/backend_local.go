@@ -15,6 +15,7 @@ import (
 
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/retention"
 
 	"github.com/gofrs/flock"
@@ -38,6 +39,7 @@ type LocalBackend struct {
 	tryLock       bool
 	SizeRefreshed bool
 	pread         *ProgressReader
+	reporter      *report.Report
 }
 
 // NewLocalBackend creates a backend that transfers snapshots to a local Btrfs target.
@@ -48,6 +50,7 @@ func NewLocalBackend(
 	ctx context.Context,
 	callbacks TransferCallbacks,
 	tryLock bool,
+	reporer *report.Report,
 ) *LocalBackend {
 	return &LocalBackend{
 		target:    target,
@@ -57,6 +60,7 @@ func NewLocalBackend(
 		ctx:       ctx,
 		callbacks: callbacks,
 		tryLock:   tryLock,
+		reporter:  reporer,
 	}
 }
 
@@ -231,6 +235,15 @@ func (backend *LocalBackend) TransferSnapshot(snapshot SnapshotTransfer) (result
 			return ErrReceiveParentMissing
 		}
 		return fmt.Errorf("btrfs receive: %w", receiveErr)
+	}
+	if backend.reporter != nil {
+		backend.reporter.Transmitted[backend.target.Name] = append(
+			backend.reporter.Transmitted[backend.target.Name],
+			report.TransmittedReportEntry{
+				Snap:  snapshot.Snapshot,
+				Bytes: uint64(reader.GetTotalSentBytes()),
+			},
+		)
 	}
 	return nil
 }

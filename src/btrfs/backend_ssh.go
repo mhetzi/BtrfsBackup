@@ -13,6 +13,7 @@ import (
 	"mhetzi/btrfsBackup/filetransfer"
 	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/retention"
+	"mhetzi/btrfsBackup/utils"
 	"os"
 	"os/exec"
 	"path"
@@ -108,6 +109,7 @@ func NewSSHBackend(
 	stderr *io.Writer,
 	ctx context.Context,
 	callbacks TransferCallbacks,
+	reporter *report.Report,
 ) (*SSHBackend, error) {
 	backend := SSHBackend{
 		target:     target,
@@ -116,6 +118,7 @@ func NewSSHBackend(
 		stdout:     stdout,
 		stderr:     stderr,
 		callbacks:  callbacks,
+		reporter:   reporter,
 	}
 	if target.Username == "" || target.Host == "" {
 		return nil, fmt.Errorf("remote target requires username and host")
@@ -320,14 +323,17 @@ func (sb *SSHBackend) TransferSnapshot(snap SnapshotTransfer) (err error) {
 	}
 
 	if !response.TransferDone {
-		stdio.ErrPrintf("Benchmark done, but transfer not done?!?")
+		stdio.ErrPrintf("Transfer done, but transfer not done?!?")
 		return ErrBinaryNotDoneError
 	}
 
 	if sb.reporter != nil {
 		sb.reporter.Transmitted[sb.target.Name] = append(
 			sb.reporter.Transmitted[sb.target.Name],
-			snap.Snapshot,
+			report.TransmittedReportEntry{
+				Snap:  snap.Snapshot,
+				Bytes: uint64(sender.Sent),
+			},
 		)
 	}
 	sb.SnapshotList = append(sb.SnapshotList, filepath.Base(snap.Snapshot))
@@ -336,10 +342,10 @@ func (sb *SSHBackend) TransferSnapshot(snap SnapshotTransfer) (err error) {
 
 func (sb *SSHBackend) BenchmarkTransfer(size uint64, blockSize int, payload []byte) (time.Duration, error) {
 	if size == 0 || size > config.MaxBenchmarkTransferSize {
-		return 0, fmt.Errorf("benchmark size must be between 1 and %s", FormatBytes(config.MaxBenchmarkTransferSize))
+		return 0, fmt.Errorf("benchmark size must be between 1 and %s", utils.FormatBytes(config.MaxBenchmarkTransferSize))
 	}
 	if blockSize <= 0 || blockSize > MaxTransferChunkSize {
-		return 0, fmt.Errorf("benchmark block size must be between 1 and %s", FormatBytes(MaxTransferChunkSize))
+		return 0, fmt.Errorf("benchmark block size must be between 1 and %s", utils.FormatBytes(MaxTransferChunkSize))
 	}
 	if len(payload) < blockSize {
 		return 0, fmt.Errorf("benchmark payload length %d is smaller than block size %d", len(payload), blockSize)
@@ -636,7 +642,7 @@ func (backend *SSHBackend) GetFileHistories(target_path, prefix, relativPath str
 		Version:     PROTO_VER,
 		TargetPath:  backend.target.Path,
 		VolPrefix:   backend.volume.Prefix,
-		ListHistory: []string{relativPath, config.YesNoFromBool(doHashFiles)},
+		ListHistory: []string{relativPath, utils.YesNoFromBool(doHashFiles)},
 	}
 
 	err = backend.writeReceiveEnvelope(meta)

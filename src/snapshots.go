@@ -7,6 +7,7 @@ import (
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
 	"mhetzi/btrfsBackup/retention"
+	"mhetzi/btrfsBackup/utils"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +81,7 @@ func cacheSnapshotSizeDiff(volume config.Volume, snapshot string, hostSpawn bool
 		return fmt.Errorf("btrfs diff: %w", err)
 	}
 	cachePath := snapshot + ".size"
-	if err := os.WriteFile(cachePath, []byte(btrfs.FormatBytes(diff)+"\n"), 0644); err != nil {
+	if err := os.WriteFile(cachePath, []byte(utils.FormatBytes(diff)+"\n"), 0644); err != nil {
 		return fmt.Errorf("write snapshot size %q: %w", cachePath, err)
 	}
 	return nil

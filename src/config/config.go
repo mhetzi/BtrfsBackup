@@ -33,10 +33,6 @@ type RetainString string
 			and the last 2 hourly snapshots
 */
 
-// MaxEnvelopeMetadataSize limits the serialized metadata portion of a transfer frame.
-const MaxEnvelopeMetadataSize = 3 << 30
-const MaxBenchmarkTransferSize = 2 << 30
-
 type TargetType string
 
 const (

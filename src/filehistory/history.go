@@ -10,6 +10,7 @@ import (
 	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/config"
+	"mhetzi/btrfsBackup/report"
 	"mhetzi/btrfsBackup/retention"
 	"os"
 	"path"
@@ -32,10 +33,7 @@ type HistoryEntry struct {
 }
 
 func (he *HistoryEntry) GetSpecialPath() string {
-	if he.IsSnap {
-		return fmt.Sprintf("snap://%s%s", he.ParentPath, he.Path)
-	}
-	return fmt.Sprintf("target://%s/%s%s", he.target.Name, he.ParentPath, he.Path)
+	return GetPathUri(he.IsSnap, he.ParentPath, he.Path, he.target.Name)
 }
 
 func (he *HistoryEntry) ToStdout() {
@@ -54,6 +52,7 @@ type History struct {
 	cfg        *config.Config
 	doHash     bool
 	TransCalls btrfs.TransferCallbacks
+	report     *report.Report
 }
 
 func NewHistory(cfg *config.Config, enable_hashing bool) *History {
@@ -61,6 +60,7 @@ func NewHistory(cfg *config.Config, enable_hashing bool) *History {
 		cfg:        cfg,
 		doHash:     enable_hashing,
 		TransCalls: btrfs.TransferCallbacks{},
+		report:     nil,
 	}
 }
 
@@ -138,7 +138,7 @@ func (h *History) getHistoryFromTarget(absPath string) (he []HistoryEntry, err e
 		vcfg := vol.GetVolumeConfig()
 		var ctx context.Context = context.Background()
 
-		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false)
+		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false, h.report)
 		if err != nil {
 			stdio.ErrPrintf("getHistoryFromTarget(%s): %v\n", absPath, err)
 			continue
@@ -213,7 +213,7 @@ func (h *History) ListSnapshots(volumeName string, targetName string) error {
 		}
 		for _, target := range targets {
 			stdio.OutPrintf("Found these Snapshots on target %s:\n", target.Name)
-			backend, err := btrfs.NewTransferBackend(target, vol.GetVolumeConfig(), stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false)
+			backend, err := btrfs.NewTransferBackend(target, vol.GetVolumeConfig(), stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false, h.report)
 			if err != nil {
 				return nil
 			}
@@ -334,7 +334,7 @@ func (h *History) GetDeletedFromTargets(volume string, goDown int, exclude []str
 			VolumePath:       vol.SubvolPath,
 		}
 		var ctx context.Context = context.Background()
-		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false)
+		backend, err := btrfs.NewTransferBackend(target, vcfg, stdio.GetStdout(), stdio.GetStderr(), ctx, h.TransCalls, false, h.report)
 		if err != nil {
 			stdio.ErrPrintf("GetDeletedFiles: %v\n", err)
 			continue
@@ -378,4 +378,21 @@ func (h *History) GetDeletedFromTargets(volume string, goDown int, exclude []str
 	}
 
 	return
+}
+
+func (h *History) DownloadFileUri(uri string, destination string) error {
+	loc, tar, path := SplitPathUri(uri)
+	var target *config.TargetConfig = nil
+	if loc == TARGET_LOCATION {
+		var err error
+		target, err = h.cfg.GetTarget(tar)
+		if err != nil {
+			return err
+		}
+	}
+	return h.DownloadFile(target, path, destination)
+}
+
+func (h *History) DownloadFile(target *config.TargetConfig, fullPath string, destination string) error {
+	return errors.ErrUnsupported
 }
