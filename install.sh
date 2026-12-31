@@ -43,8 +43,10 @@ if [ ! -d /etc/btrfsbackup ]; then
 	printf 'Creating /etc/btrfsBackup...\n'
 	if [ "$(id -u)" -eq 0 ]; then
 		mkdir -m 0750 /etc/btrfsBackup
+		chown root:btrfsbackup --recursive /etc/btrfsBackup
 	else
 		sudo mkdir -m 0750 /etc/btrfsBackup
+		sudo chown root:btrfsbackup --recursive /etc/btrfsBackup
 	fi
 fi
 

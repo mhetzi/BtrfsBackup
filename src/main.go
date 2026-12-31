@@ -148,6 +148,9 @@ exit_loop:
 		tuiAppState.Stop()
 	}
 	if unixState != nil {
+		if end_report != nil {
+			end_report.PrintReport(stdio.GetStdout())
+		}
 		unixState.Stop(exitCode)
 	}
 	return exitCode
