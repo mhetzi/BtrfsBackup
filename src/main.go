@@ -21,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 )
 
 var tuiAppState *anzeiger.TuiAppState = nil
@@ -28,6 +30,7 @@ var unixState *anzeiger.UnixServer = nil
 var end_report *report.Report = nil
 var plymouth *anzeiger.Plymouth = nil
 var systemdUnits *sysd.SystemdUnits = nil
+var termOscProgress *anzeiger.TerminalProgressBar = nil
 
 func updateSnapshotName(name string) bool {
 	updated := false
@@ -41,6 +44,11 @@ func updateSnapshotName(name string) bool {
 	}
 	if plymouth != nil {
 		plymouth.SetAction(name)
+		updated = true
+	}
+	if termOscProgress != nil {
+		termOscProgress.SetAction(name)
+		updated = true
 	}
 	return updated
 }
@@ -147,6 +155,11 @@ func runMain() int {
 		systemdUnits = nil
 	}
 
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		termOscProgress = anzeiger.NewTerminalProgressBar(&Btrfs_send_progress_callbacks)
+		stdio.OutPrintf("Terminal Progress Bar enabled\n")
+	}
+
 	go runMode(options, cfg, btrfs_context, btrfs_done)
 
 	exitCode := 0
@@ -190,6 +203,10 @@ exit_loop:
 		if err != nil {
 			fmt.Fprintf(stderr, "Systemd Units: Restarting backup failed! Err: %v", err)
 		}
+	}
+	if termOscProgress != nil {
+		termOscProgress.Finish()
+		termOscProgress.SetAction("")
 	}
 
 	return exitCode

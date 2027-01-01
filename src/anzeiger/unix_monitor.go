@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/utils"
 	"net"
+	"os"
 	"time"
 
 	ui "github.com/metaspartan/gotui/v5"
 	"github.com/metaspartan/gotui/v5/widgets"
+	"golang.org/x/term"
 )
 
 type monitorUpdate struct {
@@ -73,6 +76,13 @@ func RunMonitor(socketPath string) error {
 	followLog := true
 	var current SrvMsg
 
+	var termOscProgress *TerminalProgressBar
+	if term.IsTerminal(int(os.Stdout.Fd())) {
+		termOscProgress = NewTerminalProgressBar(nil)
+		stdio.OutPrintf("Terminal Progress Bar enabled\n")
+		defer termOscProgress.Finish()
+	}
+
 	ui.Render(flex)
 	for {
 		select {
@@ -80,12 +90,18 @@ func RunMonitor(socketPath string) error {
 			if update.connectionErr != nil {
 				if !current.Done {
 					status.Text = "Waiting for backup service... " + update.connectionErr.Error()
+					if termOscProgress != nil {
+						termOscProgress.SetAction("Waiting...")
+					}
 				}
 				ui.Render(flex)
 				continue
 			}
 			if update.connected {
 				status.Text = "Connected; receiving backup status"
+				if termOscProgress != nil {
+					termOscProgress.SetAction("Connected...")
+				}
 				continue
 			}
 			msg := update.message
@@ -108,6 +124,15 @@ func RunMonitor(socketPath string) error {
 				} else {
 					status.Text = "Backup running"
 				}
+				if termOscProgress != nil {
+					if msg.Done {
+						termOscProgress.Finish()
+						termOscProgress.SetAction("")
+					} else {
+						termOscProgress.SetAction(msg.SnapshotMessage)
+						termOscProgress.SendProgress(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime, int(msg.BuffUnread), int(msg.BuffSize))
+					}
+				}
 				if followLog {
 					logList.ScrollBottom()
 				}
@@ -123,6 +148,9 @@ func RunMonitor(socketPath string) error {
 			case "snapshot":
 				current.SnapshotMessage = msg.SnapshotMessage
 				progressBar.Title = msg.SnapshotMessage
+				if termOscProgress != nil {
+					termOscProgress.SetAction(msg.SnapshotMessage)
+				}
 			case "progress":
 				current.SentBytes = msg.SentBytes
 				current.TotalBytes = msg.TotalBytes
@@ -138,11 +166,18 @@ func RunMonitor(socketPath string) error {
 				rate, eta := TransferRateAndETA(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime)
 				rateText.Text = fmt.Sprintf("Rate: %s | ETA: %s | Buffered: %s / %s", rate, eta, utils.FormatBytes(msg.BuffUnread), utils.FormatBytes(msg.BuffSize))
 				progressBar.Percent = progressPercent(msg.SentBytes, msg.TotalBytes)
+				if termOscProgress != nil {
+					termOscProgress.SendProgress(msg.SentBytes, msg.TotalBytes, msg.ElapsedTime, int(msg.BuffUnread), int(msg.BuffSize))
+				}
 			case "done":
 				current.Done = true
 				current.ExitCode = msg.ExitCode
 				status.Text = monitorDoneText(msg.ExitCode)
 				progressBar.Title = msg.SnapshotMessage
+				if termOscProgress != nil {
+					termOscProgress.Finish()
+					termOscProgress.SetAction("")
+				}
 			}
 			ui.Render(flex)
 		case event := <-uiEvents:

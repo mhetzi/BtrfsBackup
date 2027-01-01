@@ -3,7 +3,6 @@ package anzeiger
 import (
 	"context"
 	"fmt"
-	stdio "mhetzi/btrfsBackup/StdIo"
 	"mhetzi/btrfsBackup/btrfs"
 	"mhetzi/btrfsBackup/utils"
 	"os/exec"
@@ -47,7 +46,7 @@ func (this *Plymouth) HideText() error {
 	this.cancel = cancel
 	this.exec_ctx = exec_ctx
 
-	stdio.OutPrintf("Hiding text in Plymouth...\n")
+	//stdio.OutPrintf("Hiding text in Plymouth...\n")
 	cmd := exec.CommandContext(exec_ctx, "/usr/bin/plymouth", args...)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to hide text: %w", err)
@@ -75,7 +74,7 @@ func (this *Plymouth) ShowText(text string) error {
 		}
 	}
 
-	stdio.OutPrintf("Showing text in Plymouth: %s\n", text)
+	// stdio.OutPrintf("Showing text in Plymouth: %s\n", text)
 	args := make([]string, 0, 10)
 	args = append(args, "display-message")
 	args = append(args, "--text")
