@@ -21,10 +21,10 @@ trap 'exit 1' HUP INT TERM
 (
 	printf 'Updating via git...\n'
 	git pull || echo "Skipping update"
-	
+
 	printf 'Building btrfsBackup...\n'
 	cd "$repo_dir/src"
-	GO111MODULE=on go build -buildvcs=false -o "$build_dir/btrfsBackup" .
+	GO111MODULE=on GOEXPERIMENT=jsonv2 go build -buildvcs=false -o "$build_dir/btrfsBackup" .
 )
 
 if [ "$(id -u)" -eq 0 ]; then
