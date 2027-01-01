@@ -132,11 +132,12 @@ type Config struct {
 	CompressStream  bool         `yaml:"compress_stream"`
 	CacheSizeDiff   bool         `yaml:"cache_size_diff"`
 
-	Targets        []TargetConfig           `yaml:"targets"`
-	Volumes        []Volume                 `yaml:"volumes"`
-	Receiver       *ReceiveConfig           `yaml:"receiver,omitempty"`
-	SystemdUnits   []sysd.SystemdUnitConfig `yaml:"systemd_units,omitempty"`
-	SaveReportPath string                   `yaml:"save_report_path,omitempty"`
+	Targets               []TargetConfig           `yaml:"targets"`
+	Volumes               []Volume                 `yaml:"volumes"`
+	Receiver              *ReceiveConfig           `yaml:"receiver,omitempty"`
+	SystemdUnits          []sysd.SystemdUnitConfig `yaml:"systemd_units,omitempty"`
+	SaveReportPath        string                   `yaml:"save_report_path,omitempty"`
+	FinishBackupOnSigterm bool                     `yaml:"finish_backup_on_sigterm,omitempty"`
 }
 
 func (c *Config) FindVolumeForPath(absPath string) (*Volume, error) {
@@ -227,7 +228,7 @@ func (c *Config) SaveConfig() (err error) {
 	os.Rename(c.configPath, c.configPath+".bak")
 	file, err := os.OpenFile(c.configPath, os.O_CREATE|os.O_WRONLY, 0o640)
 	if err != nil {
-		os.Rename(c.configPath+".bak", c.configPath)
+		// os.Rename(c.configPath+".bak", c.configPath)
 		return fmt.Errorf("Opening config file %s failed!: %w", c.configPath, err)
 	}
 	defer file.Close()
@@ -235,7 +236,7 @@ func (c *Config) SaveConfig() (err error) {
 	defer enc.Close()
 	err = enc.Encode(c)
 	if err != nil {
-		os.Rename(c.configPath+".bak", c.configPath)
+		//os.Rename(c.configPath+".bak", c.configPath)
 		return fmt.Errorf("Encoding config file %s failed!: %w", c.configPath, err)
 	}
 	return nil
@@ -256,17 +257,20 @@ func LoadConfig(filename string) (*Config, error) {
 	}
 
 	config := Config{
-		ProgressReportSock: raw.ProgressReportSock,
-		RetainSnaps:        raw.RetainSnaps,
-		RetainSnapsMin:     raw.RetainSnapsMin,
-		RetainTarget:       raw.RetainTarget,
-		RetainTargetMin:    raw.RetainTargetMin,
-		CompressStream:     raw.CompressStream,
-		CacheSizeDiff:      raw.CacheSizeDiff,
-		Targets:            raw.Targets,
-		Volumes:            make([]Volume, len(raw.Volumes)),
-		Receiver:           raw.Receiver,
-		configPath:         filename,
+		ProgressReportSock:    raw.ProgressReportSock,
+		RetainSnaps:           raw.RetainSnaps,
+		RetainSnapsMin:        raw.RetainSnapsMin,
+		RetainTarget:          raw.RetainTarget,
+		RetainTargetMin:       raw.RetainTargetMin,
+		CompressStream:        raw.CompressStream,
+		CacheSizeDiff:         raw.CacheSizeDiff,
+		Targets:               raw.Targets,
+		Volumes:               make([]Volume, len(raw.Volumes)),
+		Receiver:              raw.Receiver,
+		configPath:            filename,
+		SystemdUnits:          raw.SystemdUnits,
+		SaveReportPath:        raw.SaveReportPath,
+		FinishBackupOnSigterm: raw.FinishBackupOnSigterm,
 	}
 	for index, volume := range raw.Volumes {
 		config.Volumes[index] = Volume{
@@ -313,16 +317,19 @@ func LoadConfig(filename string) (*Config, error) {
 }
 
 type rawConfig struct {
-	ProgressReportSock string         `yaml:"progress_report_sock"`
-	RetainSnaps        RetainString   `yaml:"retain_snaps"`
-	RetainSnapsMin     RetainString   `yaml:"retain_snaps_min"`
-	RetainTarget       RetainString   `yaml:"retain_target"`
-	RetainTargetMin    RetainString   `yaml:"retain_target_min"`
-	CompressStream     bool           `yaml:"compress_stream"`
-	CacheSizeDiff      bool           `yaml:"cache_size_diff"`
-	Targets            []TargetConfig `yaml:"targets"`
-	Volumes            []rawVolume    `yaml:"volumes"`
-	Receiver           *ReceiveConfig `yaml:"receiver,omitempty"`
+	ProgressReportSock    string                   `yaml:"progress_report_sock"`
+	RetainSnaps           RetainString             `yaml:"retain_snaps"`
+	RetainSnapsMin        RetainString             `yaml:"retain_snaps_min"`
+	RetainTarget          RetainString             `yaml:"retain_target"`
+	RetainTargetMin       RetainString             `yaml:"retain_target_min"`
+	CompressStream        bool                     `yaml:"compress_stream"`
+	CacheSizeDiff         bool                     `yaml:"cache_size_diff"`
+	Targets               []TargetConfig           `yaml:"targets"`
+	Volumes               []rawVolume              `yaml:"volumes"`
+	Receiver              *ReceiveConfig           `yaml:"receiver,omitempty"`
+	SystemdUnits          []sysd.SystemdUnitConfig `yaml:"systemd_units,omitempty"`
+	SaveReportPath        string                   `yaml:"save_report_path,omitempty"`
+	FinishBackupOnSigterm bool                     `yaml:"finish_backup_on_sigterm,omitempty"`
 }
 
 type rawVolume struct {

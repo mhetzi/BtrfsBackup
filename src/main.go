@@ -14,16 +14,20 @@ import (
 	"mhetzi/btrfsBackup/sysd"
 	"mhetzi/btrfsBackup/utils"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
 var tuiAppState *anzeiger.TuiAppState = nil
 var unixState *anzeiger.UnixServer = nil
 var end_report *report.Report = nil
+var plymouth *anzeiger.Plymouth = nil
+var systemdUnits *sysd.SystemdUnits = nil
 
 func updateSnapshotName(name string) bool {
 	updated := false
@@ -34,6 +38,9 @@ func updateSnapshotName(name string) bool {
 	if unixState != nil {
 		unixState.TuiSetSnapshotName(name)
 		updated = true
+	}
+	if plymouth != nil {
+		plymouth.SetAction(name)
 	}
 	return updated
 }
@@ -93,6 +100,11 @@ func runMain() int {
 		fmt.Fprintf(stderr, "Loading Config %s failed! Err: %v", options.ConfigFile, err)
 	}
 
+	systemdUnits, err = sysd.NewSystemdUnits(cfg.SystemdUnits, updateSnapshotName)
+	if err != nil {
+		fmt.Fprintf(stderr, "Loading Systemd Units failed! Err: %v", err)
+	}
+
 	if options.Mode != config.ModeReceive && options.Mode != config.ModeBenchmark {
 		end_report = report.NewReport()
 		defer end_report.PrintReport(stdout)
@@ -118,6 +130,17 @@ func runMain() int {
 
 	btrfs_context, btrfs_cancel := context.WithCancel(context.Background())
 	btrfs_done := make(chan int, 1)
+
+	if cfg.FinishBackupOnSigterm {
+		stdio.OutPrintf("Building plymouth notifier...\nIgnoring SIGTERM to finish backup...\n")
+		signal.Ignore(syscall.SIGTERM)
+		plymouth = anzeiger.NewPlymouth(btrfs_context, &Btrfs_send_progress_callbacks)
+	}
+
+	err = systemdUnits.StartingBackup()
+	if err != nil {
+		fmt.Fprintf(stderr, "Systemd Units: Starting backup failed! Err: %v", err)
+	}
 
 	go runMode(options, cfg, btrfs_context, btrfs_done)
 
@@ -153,6 +176,17 @@ exit_loop:
 		}
 		unixState.Stop(exitCode)
 	}
+	if plymouth != nil {
+		plymouth.HideText()
+	}
+
+	if systemdUnits != nil {
+		err = systemdUnits.FinishedBackup()
+		if err != nil {
+			fmt.Fprintf(stderr, "Systemd Units: Restarting backup failed! Err: %v", err)
+		}
+	}
+
 	return exitCode
 }
 
@@ -399,7 +433,7 @@ func runSnapshotMode(options config.CLIOptions, cfg *config.Config, ctx context.
 			if err := btrfs.CleanOldSnaps(cfg, volume, updateSnapshotName, end_report); err != nil {
 				return err
 			}
-			if err := cleanVolumeTargets(cfg, volume, options, ctx); err != nil {
+			if err := cleanVolumeTargets(cfg, volume, options, ctx, updateSnapshotName); err != nil {
 				return err
 			}
 		case config.ModeAll:
@@ -432,7 +466,7 @@ func runSnapshotMode(options config.CLIOptions, cfg *config.Config, ctx context.
 				fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
 				return err
 			}
-			if err := cleanVolumeTargets(cfg, volume, options, ctx); err != nil {
+			if err := cleanVolumeTargets(cfg, volume, options, ctx, updateSnapshotName); err != nil {
 				fmt.Fprintf(stderr, "ERR in ModeAll %v, exit early!", err)
 				return err
 			}
@@ -441,7 +475,7 @@ func runSnapshotMode(options config.CLIOptions, cfg *config.Config, ctx context.
 	return nil
 }
 
-func cleanVolumeTargets(config *config.Config, volume config.Volume, options config.CLIOptions, ctx context.Context) error {
+func cleanVolumeTargets(config *config.Config, volume config.Volume, options config.CLIOptions, ctx context.Context, updateSnapshotName func(string) bool) error {
 	stdout := stdio.GetStdout()
 	fmt.Fprintf(stdout, "cleanVolumeTarget(): \n")
 
@@ -454,6 +488,9 @@ func cleanVolumeTargets(config *config.Config, volume config.Volume, options con
 	}
 	targets, found := config.GetTargets(targetNames)
 	for _, target := range targets {
+		if updateSnapshotName != nil {
+			updateSnapshotName(fmt.Sprintf("Cleaning Target %s for Volume %s", target.Name, volume.SubvolPath))
+		}
 		sender, err := NewSnapshotSender(volume, nil, target, config.ExclusiveTargets(), ctx, options.SkipLocked, end_report)
 		if err != nil {
 			return fmt.Errorf("create cleaner for target %q: %w", target.Name, err)

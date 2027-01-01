@@ -6,6 +6,7 @@ retain_target_min: 7d
 compress_stream: false
 cache_size_diff: false
 save_report_path: "/tmp/btrfs-backup-report.json"
+finish_backup_on_sigterm: false
 targets:
     - path: /mnt/archiv/marcel-laptop
       type: ssh
@@ -65,3 +66,10 @@ volumes:
       retain_target_min: 7d
       last_transfered_snap:
         xeon: /media/SSD/.snapshots/var.2026-09-12T00:33:43+020000
+systemd_units:
+  - unit: "beesd@6e41f25d-65b1-4a08-9f96-4ba5843c6067.service"
+    start_mode: never
+    stop_mode: before
+  - unit: "beesd@6e41f25d-65b1-4a08-9f96-4ba5843c6067.timer"
+    start_mode: after
+    stop_mode: before

@@ -16,21 +16,24 @@ type TransmittedReportEntry struct {
 }
 
 type Report struct {
-	started       time.Time
-	ended         time.Time
+	Started       time.Time
+	Ended         time.Time
 	Created       map[string][]string
 	Transmitted   map[string][]TransmittedReportEntry
 	Deleted       map[string][]string
 	TargetDeleted map[string][]string
+	TotalBytes    uint64
 }
 
 func NewReport() *Report {
 	return &Report{
-		started:       time.Now(),
+		Started:       time.Now(),
+		Ended:         time.Time{},
 		Created:       make(map[string][]string, 10),
 		Transmitted:   make(map[string][]TransmittedReportEntry, 10),
 		Deleted:       make(map[string][]string, 10),
 		TargetDeleted: make(map[string][]string, 10),
+		TotalBytes:    0,
 	}
 }
 
@@ -65,12 +68,13 @@ func (r *Report) PrintReport(stream io.Writer) {
 			fmt.Fprintf(stream, "        --- %s:\n", snap)
 		}
 	}
-	fmt.Fprintf(stream, "Duration: %s Transfered: %s\n", time.Since(r.started).Round(time.Second), utils.FormatBytes(total_size))
+	fmt.Fprintf(stream, "Duration: %s Transfered: %s\n", time.Since(r.Started).Round(time.Second), utils.FormatBytes(total_size))
 	fmt.Fprintln(stream, "=== BtrfsBackup End Report ===")
+	r.TotalBytes = total_size
 }
 
 func (r *Report) ExportReport(file_path string) error {
-	r.ended = time.Now()
+	r.Ended = time.Now()
 
 	p, err := os.OpenFile(file_path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {

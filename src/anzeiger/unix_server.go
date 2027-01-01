@@ -10,7 +10,9 @@ import (
 	"mhetzi/btrfsBackup/btrfs"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -314,6 +316,21 @@ func NewUnixServer(socketPath string, btrfsCallbacks *[]btrfs.SendProgressCallba
 	if err := os.Chmod(socketPath, monitorSocketMode); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("set monitor socket permissions: %w", err)
+	}
+
+	btrfsbackupGroup, err := user.LookupGroup("btrfsbackup")
+	if err == nil {
+		gid, err := strconv.Atoi(btrfsbackupGroup.Gid)
+		if err != nil {
+			stdio.ErrPrintfl("Failed to parse btrfsbackup group GID: %v. Monitor socket will be owned by the current user only.", err)
+			gid = os.Getgid()
+		}
+
+		if err := os.Chown(socketPath, os.Getuid(), gid); err != nil {
+			stdio.ErrPrintfl("Failed to set group ownership of monitor socket: %v. Monitor socket will be owned by the current user only.", err)
+		}
+	} else {
+		stdio.ErrPrintfl("Failed to lookup btrfsbackup group: %v. Monitor socket will be owned by the current user only.", err)
 	}
 
 	stdout, stderr := stdio.GetPairPointer()

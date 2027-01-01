@@ -2,6 +2,7 @@ package sysd
 
 import (
 	"fmt"
+	stdio "mhetzi/btrfsBackup/StdIo"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -12,16 +13,19 @@ type SystemdStopMode string
 const (
 	SystemdStartModeAfter  SystemdStartMode = "after"
 	SystemdStartModeBefore SystemdStartMode = "before"
+	SystemdStartModeNever  SystemdStartMode = "never"
 
 	SystemdStopModeAfter  SystemdStopMode = "after"
 	SystemdStopModeBefore SystemdStopMode = "before"
+	SystemdStopModeNever  SystemdStopMode = "never"
 )
 
 type SystemdUnitConfig struct {
-	Unit      string           `yaml:"unit"`
-	StartMode SystemdStartMode `yaml:"start_mode"`
-	StopMode  SystemdStopMode  `yaml:"stop_mode"`
-	obj       dbus.BusObject   `yaml:"-"`
+	Unit       string            `yaml:"unit"`
+	StartMode  SystemdStartMode  `yaml:"start_mode"`
+	StopMode   SystemdStopMode   `yaml:"stop_mode"`
+	obj        dbus.BusObject    `yaml:"-"`
+	currAction func(string) bool `yaml:"-"`
 }
 
 type SystemdUnits struct {
@@ -49,7 +53,7 @@ func SystemdLoadUnit(obj dbus.BusObject, unitName string) (dbus.ObjectPath, erro
 	return unitPath, nil
 }
 
-func NewSystemdUnits(configs []SystemdUnitConfig) (units *SystemdUnits, err error) {
+func NewSystemdUnits(configs []SystemdUnitConfig, currAction func(string) bool) (units *SystemdUnits, err error) {
 	err = nil
 	units = nil
 
@@ -65,6 +69,7 @@ func NewSystemdUnits(configs []SystemdUnitConfig) (units *SystemdUnits, err erro
 	}
 
 	for _, unitConfig := range configs {
+		unitConfig.currAction = currAction
 		units.units[unitConfig.Unit] = unitConfig
 	}
 
@@ -85,22 +90,35 @@ func NewSystemdUnits(configs []SystemdUnitConfig) (units *SystemdUnits, err erro
 }
 
 func (unit *SystemdUnitConfig) Start() error {
+	stdio.OutPrintfl("Starting Unit %s...", unit.Unit)
 	if unit.obj == nil {
 		return fmt.Errorf("Unit %s has no object", unit.Unit)
+	}
+	if unit.currAction != nil {
+		unit.currAction(fmt.Sprintf("Starting Unit %s...", unit.Unit))
 	}
 	return unit.obj.Call("org.freedesktop.systemd1.Unit.Start", 0, "replace").Err
 }
 
 func (unit *SystemdUnitConfig) Stop() error {
+	stdio.OutPrintfl("Stopping Unit %s...", unit.Unit)
 	if unit.obj == nil {
 		return fmt.Errorf("Unit %s has no object", unit.Unit)
+	}
+
+	if unit.currAction != nil {
+		unit.currAction(fmt.Sprintf("Stopping Unit %s...", unit.Unit))
 	}
 	return unit.obj.Call("org.freedesktop.systemd1.Unit.Stop", 0, "replace").Err
 }
 
 func (unit *SystemdUnitConfig) Restart() error {
+	stdio.OutPrintfl("Restarting Unit %s...", unit.Unit)
 	if unit.obj == nil {
 		return fmt.Errorf("Unit %s has no object", unit.Unit)
+	}
+	if unit.currAction != nil {
+		unit.currAction(fmt.Sprintf("Restarting Unit %s...", unit.Unit))
 	}
 	return unit.obj.Call("org.freedesktop.systemd1.Unit.Restart", 0, "replace").Err
 }
@@ -119,12 +137,17 @@ func (unit *SystemdUnitConfig) GetSubState(unitName string) (string, error) {
 
 func (unit *SystemdUnitConfig) StartingBackup() error {
 	if unit.StartMode == SystemdStartModeBefore {
-		return unit.Start()
-	} else if unit.StopMode == SystemdStopModeBefore {
+		if err := unit.Start(); err != nil {
+			return err
+		}
+	}
+	if unit.StopMode == SystemdStopModeBefore {
 		return unit.Stop()
 	} else if unit.StopMode == SystemdStopModeAfter {
 		return nil
 	} else if unit.StartMode == SystemdStartModeAfter {
+		return nil
+	} else if unit.StartMode == SystemdStartModeNever || unit.StopMode == SystemdStopModeNever {
 		return nil
 	} else {
 		return fmt.Errorf("Unknown start mode: %s", unit.StartMode)
@@ -132,17 +155,19 @@ func (unit *SystemdUnitConfig) StartingBackup() error {
 }
 
 func (unit *SystemdUnitConfig) FinishedBackup() error {
-	if unit.StartMode == SystemdStartModeBefore {
-		return nil
-	} else if unit.StopMode == SystemdStopModeBefore {
-		return nil
-	} else if unit.StopMode == SystemdStopModeAfter {
-		return unit.Stop()
-	} else if unit.StartMode == SystemdStartModeAfter {
-		return unit.Start()
-	} else {
-		return fmt.Errorf("Unknown stop mode: %s", unit.StopMode)
+	if unit.StopMode == SystemdStopModeAfter {
+		if err := unit.Stop(); err != nil {
+			return err
+		}
 	}
+	if unit.StartMode == SystemdStartModeAfter {
+		return unit.Start()
+	}
+	if unit.StartMode == SystemdStartModeBefore || unit.StartMode == SystemdStartModeNever ||
+		unit.StopMode == SystemdStopModeBefore || unit.StopMode == SystemdStopModeNever {
+		return nil
+	}
+	return fmt.Errorf("Unknown stop mode: %s", unit.StopMode)
 }
 
 func (units *SystemdUnits) StartingBackup() error {
@@ -156,6 +181,7 @@ func (units *SystemdUnits) StartingBackup() error {
 
 func (units *SystemdUnits) FinishedBackup() error {
 	for _, unit := range units.units {
+		stdio.OutPrintfl("Finishing backup for unit %s, StopMode: %s, StartMode: %s", unit.Unit, unit.StopMode, unit.StartMode)
 		if err := unit.FinishedBackup(); err != nil {
 			return fmt.Errorf("Error finishing backup for unit %s: %w", unit.Unit, err)
 		}

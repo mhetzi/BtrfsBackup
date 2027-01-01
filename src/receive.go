@@ -217,7 +217,7 @@ func runReceiveMode(options config.CLIOptions, c *config.Config) error {
 	stderr := stdio.GetStderr()
 
 	if c != nil {
-		units, err := sysd.NewSystemdUnits(c.SystemdUnits)
+		units, err := sysd.NewSystemdUnits(c.SystemdUnits, nil)
 		if err != nil {
 			fmt.Fprintf(stderr, "load systemd units: %v\n", err)
 		}
