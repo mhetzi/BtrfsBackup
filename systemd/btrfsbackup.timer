@@ -5,6 +5,7 @@ Description=Run Btrfs snapshot and backup hourly
 OnCalendar=hourly
 Persistent=true
 Unit=btrfsbackup.service
+RandomizedDelaySec=5m
 
 [Install]
 WantedBy=timers.target

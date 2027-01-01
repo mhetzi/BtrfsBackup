@@ -70,6 +70,7 @@ systemd_units:
   - unit: "beesd@6e41f25d-65b1-4a08-9f96-4ba5843c6067.service"
     start_mode: never
     stop_mode: before
+    restore_mode: after
   - unit: "beesd@6e41f25d-65b1-4a08-9f96-4ba5843c6067.timer"
     start_mode: after
     stop_mode: before

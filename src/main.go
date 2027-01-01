@@ -137,9 +137,14 @@ func runMain() int {
 		plymouth = anzeiger.NewPlymouth(btrfs_context, &Btrfs_send_progress_callbacks)
 	}
 
-	err = systemdUnits.StartingBackup()
-	if err != nil {
-		fmt.Fprintf(stderr, "Systemd Units: Starting backup failed! Err: %v", err)
+	switch options.Mode {
+	case config.ModeSnapshot, config.ModeBackup, config.ModeAll, config.ModeReceive:
+		err := systemdUnits.StartingBackup()
+		if err != nil {
+			fmt.Fprintf(stdio.GetStderr(), "Systemd Units: Starting backup failed! Err: %v", err)
+		}
+	default:
+		systemdUnits = nil
 	}
 
 	go runMode(options, cfg, btrfs_context, btrfs_done)

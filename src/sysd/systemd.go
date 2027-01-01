@@ -9,6 +9,7 @@ import (
 
 type SystemdStartMode string
 type SystemdStopMode string
+type SystemdRestoreMode string
 
 const (
 	SystemdStartModeAfter  SystemdStartMode = "after"
@@ -18,14 +19,19 @@ const (
 	SystemdStopModeAfter  SystemdStopMode = "after"
 	SystemdStopModeBefore SystemdStopMode = "before"
 	SystemdStopModeNever  SystemdStopMode = "never"
+
+	SystemdRestoreModeAfter SystemdRestoreMode = "after"
+	SystemdRestoreModeNever SystemdRestoreMode = "never"
 )
 
 type SystemdUnitConfig struct {
-	Unit       string            `yaml:"unit"`
-	StartMode  SystemdStartMode  `yaml:"start_mode"`
-	StopMode   SystemdStopMode   `yaml:"stop_mode"`
-	obj        dbus.BusObject    `yaml:"-"`
-	currAction func(string) bool `yaml:"-"`
+	Unit        string             `yaml:"unit"`
+	StartMode   SystemdStartMode   `yaml:"start_mode"`
+	StopMode    SystemdStopMode    `yaml:"stop_mode"`
+	RestoreMode SystemdRestoreMode `yaml:"restore_mode"`
+	obj         dbus.BusObject     `yaml:"-"`
+	currAction  func(string) bool  `yaml:"-"`
+	wasRunning  bool               `yaml:"-"`
 }
 
 type SystemdUnits struct {
@@ -136,6 +142,12 @@ func (unit *SystemdUnitConfig) GetSubState(unitName string) (string, error) {
 }
 
 func (unit *SystemdUnitConfig) StartingBackup() error {
+	curr_state, err := unit.GetSubState(unit.Unit)
+	if err != nil {
+		return fmt.Errorf("Error getting substate for unit %s: %w", unit.Unit, err)
+	}
+	unit.wasRunning = (curr_state == "running")
+
 	if unit.StartMode == SystemdStartModeBefore {
 		if err := unit.Start(); err != nil {
 			return err
@@ -163,6 +175,11 @@ func (unit *SystemdUnitConfig) FinishedBackup() error {
 	if unit.StartMode == SystemdStartModeAfter {
 		return unit.Start()
 	}
+
+	if unit.wasRunning && unit.RestoreMode == SystemdRestoreModeAfter {
+		return unit.Start()
+	}
+
 	if unit.StartMode == SystemdStartModeBefore || unit.StartMode == SystemdStartModeNever ||
 		unit.StopMode == SystemdStopModeBefore || unit.StopMode == SystemdStopModeNever {
 		return nil

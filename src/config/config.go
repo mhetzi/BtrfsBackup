@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 var VolumeNotFoundErr = errors.New("Volume not found")
@@ -232,9 +232,15 @@ func (c *Config) SaveConfig() (err error) {
 		return fmt.Errorf("Opening config file %s failed!: %w", c.configPath, err)
 	}
 	defer file.Close()
-	enc := yaml.NewEncoder(file)
-	defer enc.Close()
-	err = enc.Encode(c)
+
+	dumper, err := yaml.NewDumper(file, yaml.WithV4Defaults(), yaml.WithKnownFields(), yaml.WithSingleDocument())
+	if err != nil {
+		// os.Rename(c.configPath+".bak", c.configPath)
+		return fmt.Errorf("Creating yaml dumper for config file %s failed!: %w", c.configPath, err)
+	}
+	defer dumper.Close()
+
+	err = dumper.Dump(c)
 	if err != nil {
 		//os.Rename(c.configPath+".bak", c.configPath)
 		return fmt.Errorf("Encoding config file %s failed!: %w", c.configPath, err)
@@ -252,8 +258,14 @@ func LoadConfig(filename string) (*Config, error) {
 	defer file.Close()
 
 	var raw rawConfig
-	if err := yaml.NewDecoder(file).Decode(&raw); err != nil {
-		return nil, fmt.Errorf("decode config %q: %w", filename, err)
+
+	loader, err := yaml.NewLoader(file, yaml.WithV4Defaults(), yaml.WithKnownFields(), yaml.WithSingleDocument())
+	if err != nil {
+		return nil, fmt.Errorf("create yaml loader for config %q: %w", filename, err)
+	}
+	err = loader.Load(&raw)
+	if err != nil {
+		return nil, fmt.Errorf("load config %q: %w", filename, err)
 	}
 
 	config := Config{
